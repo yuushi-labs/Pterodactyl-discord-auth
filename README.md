@@ -188,7 +188,8 @@ npm run check
 # 任意: PHP の純粋関数チェック
 php tests/php/run.php
 
-# 配布アーカイブ（release/ に pterodactyl-discord-auth.pteroext と pterodactyl-discord-auth-v1.0.0.pteroext）
+# 配布アーカイブ（release/ に discord-auth.pteroext と discord-auth-v1.0.0.pteroext。公開リリースでは
+# pterodactyl-discord-auth.pteroext / pterodactyl-discord-auth-v1.0.0.pteroext に改名して添付）
 npm run pack
 ```
 
