@@ -12,13 +12,21 @@ require __DIR__.'/../../src/Support/SafeRedirect.php';
 require __DIR__.'/../../src/Support/Snowflake.php';
 require __DIR__.'/../../src/Support/UsernameGenerator.php';
 require __DIR__.'/../../src/Support/DiscordConfig.php';
+require __DIR__.'/../../src/Support/SemVer.php';
+require __DIR__.'/../../src/Support/Sha256Sums.php';
+require __DIR__.'/../../src/Support/ReleaseUrlPolicy.php';
+require __DIR__.'/../../src/Support/ReleasePayload.php';
 require __DIR__.'/../../src/Data/DiscordProfile.php';
 require __DIR__.'/../../src/Services/DiscordOAuthClient.php';
 
 use YuushiLabs\DiscordAuth\Data\DiscordProfile;
 use YuushiLabs\DiscordAuth\Services\DiscordOAuthClient;
 use YuushiLabs\DiscordAuth\Support\DiscordConfig;
+use YuushiLabs\DiscordAuth\Support\ReleasePayload;
+use YuushiLabs\DiscordAuth\Support\ReleaseUrlPolicy;
 use YuushiLabs\DiscordAuth\Support\SafeRedirect;
+use YuushiLabs\DiscordAuth\Support\SemVer;
+use YuushiLabs\DiscordAuth\Support\Sha256Sums;
 use YuushiLabs\DiscordAuth\Support\Snowflake;
 use YuushiLabs\DiscordAuth\Support\UsernameGenerator;
 
@@ -162,6 +170,95 @@ check('authorize url scopes', ($query['scope'] ?? null) === 'identify email guil
 check('authorize url state', ($query['state'] ?? null) === 'abc123');
 check('authorize url encodes scope space', str_contains($url, 'scope=identify%20email%20guilds'));
 check('authorize url never contains secret', ! str_contains($url, 'super-secret'));
+
+// --- SemVer ----------------------------------------------------------------
+check('semver accepts plain x.y.z', SemVer::valid('1.2.3') && SemVer::valid('0.0.1') && SemVer::valid('10.20.30'));
+check('semver rejects pre-release, v prefix, leading zero and partial versions', ! SemVer::valid('1.2') && ! SemVer::valid('v1.2.3') && ! SemVer::valid('01.2.3') && ! SemVer::valid('1.2.3-beta.1') && ! SemVer::valid('1.2.3+build') && ! SemVer::valid('1.2.3.4') && ! SemVer::valid(''));
+check('semver fromTag only accepts stable vX.Y.Z tags', SemVer::fromTag('v1.1.0') === '1.1.0' && SemVer::fromTag('1.1.0') === null && SemVer::fromTag('v1.1.0-rc.1') === null && SemVer::fromTag('v01.1.0') === null);
+check('semver isNewer compares numerically', SemVer::isNewer('1.1.0', '1.0.2') && SemVer::isNewer('1.0.10', '1.0.2') && SemVer::isNewer('2.0.0', '1.99.99'));
+check('semver isNewer is false for same, older and invalid versions', ! SemVer::isNewer('1.0.2', '1.0.2') && ! SemVer::isNewer('1.0.2', '1.1.0') && ! SemVer::isNewer('1.0.2-beta', '1.0.0') && ! SemVer::isNewer('x', '1.0.0'));
+check('semver compare', SemVer::compare('1.10.0', '1.9.9') === 1 && SemVer::compare('1.0.0', '1.0.0') === 0 && SemVer::compare('bad', '1.0.0') === null);
+
+// --- Sha256Sums ------------------------------------------------------------
+$hashA = hash('sha256', 'package-a');
+$hashB = strtoupper(hash('sha256', 'package-b'));
+$sums = Sha256Sums::parse("# comment\n{$hashA}  pterodactyl-discord-auth-v1.1.0.pteroext\n{$hashB} *pterodactyl-discord-auth.pteroext\n" . str_repeat('a', 64) . "  ../evil.pteroext\nnot a checksum line\n");
+check('sha256 sums parse sha256sum lines', count($sums) === 2 && ($sums['pterodactyl-discord-auth-v1.1.0.pteroext'] ?? null) === $hashA);
+check('sha256 sums lowercase binary marker lines', ($sums['pterodactyl-discord-auth.pteroext'] ?? null) === strtolower($hashB));
+check('sha256 sums reject path names', ! isset($sums['../evil.pteroext']));
+check('sha256 sums expected returns only valid hashes', Sha256Sums::expected($sums, 'pterodactyl-discord-auth-v1.1.0.pteroext') === $hashA && Sha256Sums::expected($sums, 'missing.pteroext') === null && Sha256Sums::expected(['x' => 'zz'], 'x') === null);
+check('sha256 isValidHash', Sha256Sums::isValidHash($hashA) && ! Sha256Sums::isValidHash('abc') && ! Sha256Sums::isValidHash(str_repeat('g', 64)));
+$tmpPackage = tempnam(sys_get_temp_dir(), 'dca-sha-');
+file_put_contents($tmpPackage, 'package-a');
+check('sha256 matches real file with hash_equals', Sha256Sums::matches($hashA, $tmpPackage) && Sha256Sums::matches(strtoupper($hashA), $tmpPackage));
+check('sha256 rejects tampered file', ! Sha256Sums::matches(hash('sha256', 'package-tampered'), $tmpPackage));
+file_put_contents($tmpPackage, 'package-a-tampered');
+check('sha256 rejects changed contents', ! Sha256Sums::matches($hashA, $tmpPackage));
+check('sha256 rejects missing file and bad expected hash', ! Sha256Sums::matches($hashA, $tmpPackage.'.missing') && ! Sha256Sums::matches('not-a-hash', $tmpPackage));
+check('sha256 matchesContents', Sha256Sums::matchesContents($hashA, 'package-a') && ! Sha256Sums::matchesContents($hashA, 'package-b'));
+@unlink($tmpPackage);
+
+// --- ReleaseUrlPolicy ------------------------------------------------------
+$download = 'https://github.com/yuushi-labs/Pterodactyl-discord-auth/releases/download/v1.1.0/pterodactyl-discord-auth-v1.1.0.pteroext';
+$checksumsUrl = 'https://github.com/yuushi-labs/Pterodactyl-discord-auth/releases/download/v1.1.0/SHA256SUMS.txt';
+check('url policy accepts the fixed release API URL', ReleaseUrlPolicy::isReleaseApiUrl(ReleaseUrlPolicy::RELEASE_API_URL));
+check('url policy rejects other release API URLs', ! ReleaseUrlPolicy::isReleaseApiUrl('https://api.github.com/repos/other/repo/releases/latest') && ! ReleaseUrlPolicy::isReleaseApiUrl(ReleaseUrlPolicy::RELEASE_API_URL.'?x=1') && ! ReleaseUrlPolicy::isReleaseApiUrl('http://api.github.com/repos/yuushi-labs/Pterodactyl-discord-auth/releases/latest'));
+check('url policy accepts repository release asset URLs', ReleaseUrlPolicy::isAllowedDownloadUrl($download) && ReleaseUrlPolicy::isAllowedDownloadUrl($checksumsUrl));
+check('url policy rejects foreign hosts and repos', ! ReleaseUrlPolicy::isAllowedDownloadUrl('https://evil.example/yuushi-labs/Pterodactyl-discord-auth/releases/download/v1.1.0/pterodactyl-discord-auth.pteroext') && ! ReleaseUrlPolicy::isAllowedDownloadUrl('https://github.com/other/repo/releases/download/v1.1.0/pterodactyl-discord-auth.pteroext') && ! ReleaseUrlPolicy::isAllowedDownloadUrl('https://github.com.evil.example/yuushi-labs/Pterodactyl-discord-auth/releases/download/v1.1.0/pterodactyl-discord-auth.pteroext'));
+check('url policy rejects http and extra path segments', ! ReleaseUrlPolicy::isAllowedDownloadUrl('http://github.com/yuushi-labs/Pterodactyl-discord-auth/releases/download/v1.1.0/pterodactyl-discord-auth.pteroext') && ! ReleaseUrlPolicy::isAllowedDownloadUrl($download.'/extra') && ! ReleaseUrlPolicy::isAllowedDownloadUrl($download.'?token=1'));
+check('url policy accepts GitHub asset storage redirect hosts', ReleaseUrlPolicy::isAllowedRedirectUrl('https://objects.githubusercontent.com/github-production-release-asset-2e65be/123/456?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=300') && ReleaseUrlPolicy::isAllowedRedirectUrl('https://release-assets.githubusercontent.com/github-production-release-asset/123/456'));
+check('url policy accepts the asset URL itself as a redirect target', ReleaseUrlPolicy::isAllowedRedirectUrl($download));
+check('url policy rejects redirects outside https GitHub storage', ! ReleaseUrlPolicy::isAllowedRedirectUrl('https://evil.example/asset') && ! ReleaseUrlPolicy::isAllowedRedirectUrl('http://objects.githubusercontent.com/asset') && ! ReleaseUrlPolicy::isAllowedRedirectUrl('https://objects.githubusercontent.com:8443/asset') && ! ReleaseUrlPolicy::isAllowedRedirectUrl('https://user:pass@objects.githubusercontent.com/asset') && ! ReleaseUrlPolicy::isAllowedRedirectUrl('https://objects.githubusercontent.com/../asset') && ! ReleaseUrlPolicy::isAllowedRedirectUrl('https://objects.githubusercontent.com\\@evil.example/asset'));
+check('url policy accepts only this repository release pages', ReleaseUrlPolicy::isAllowedReleasePageUrl(ReleaseUrlPolicy::RELEASES_PAGE_URL) && ReleaseUrlPolicy::isAllowedReleasePageUrl('https://github.com/yuushi-labs/Pterodactyl-discord-auth/releases/tag/v1.1.0') && ! ReleaseUrlPolicy::isAllowedReleasePageUrl('https://evil.example/yuushi-labs/Pterodactyl-discord-auth/releases/tag/v1.1.0'));
+
+// --- ReleasePayload --------------------------------------------------------
+$releaseAsset = static fn (string $name, string $url, int $size = 1234): array => ['name' => $name, 'browser_download_url' => $url, 'size' => $size];
+$release = static function (array $assets, array $overrides = []) use ($checksumsUrl, $releaseAsset, $download): array {
+    return array_merge([
+        'tag_name' => 'v1.1.0',
+        'draft' => false,
+        'prerelease' => false,
+        'html_url' => 'https://github.com/yuushi-labs/Pterodactyl-discord-auth/releases/tag/v1.1.0',
+        'published_at' => '2026-12-26T00:00:00Z',
+        'assets' => $assets,
+    ], $overrides);
+};
+$validAssets = [
+    $releaseAsset('pterodactyl-discord-auth-v1.1.0.pteroext', $download),
+    $releaseAsset('pterodactyl-discord-auth.pteroext', 'https://github.com/yuushi-labs/Pterodactyl-discord-auth/releases/download/v1.1.0/pterodactyl-discord-auth.pteroext'),
+    $releaseAsset('SHA256SUMS.txt', $checksumsUrl, 200),
+];
+$parsedRelease = ReleasePayload::parse($release($validAssets));
+check('release payload picks the versioned package', ($parsedRelease['version'] ?? null) === '1.1.0' && ($parsedRelease['asset_name'] ?? null) === 'pterodactyl-discord-auth-v1.1.0.pteroext' && ($parsedRelease['asset_url'] ?? null) === $download);
+check('release payload reads checksum asset', ($parsedRelease['checksums_url'] ?? null) === $checksumsUrl && ($parsedRelease['checksums_size'] ?? null) === 200);
+$plainOnly = ReleasePayload::parse($release([$validAssets[1], $validAssets[2]]));
+check('release payload falls back to the fixed package name', ($plainOnly['asset_name'] ?? null) === 'pterodactyl-discord-auth.pteroext');
+$evilHtml = ReleasePayload::parse($release($validAssets, ['html_url' => 'https://evil.example/phish']));
+check('release payload ignores foreign release page links', ($evilHtml['html_url'] ?? null) === ReleaseUrlPolicy::RELEASES_PAGE_URL);
+
+$refusals = [
+    'draft release refused' => $release($validAssets, ['draft' => true]),
+    'pre-release refused' => $release($validAssets, ['prerelease' => true]),
+    'non-semver tag refused' => $release($validAssets, ['tag_name' => 'nightly']),
+    'pre-release tag refused' => $release($validAssets, ['tag_name' => 'v1.1.0-rc.1']),
+    'missing package refused' => $release([$validAssets[2]]),
+    'missing checksums refused' => $release([$validAssets[0], $validAssets[1]]),
+    'foreign package host refused' => $release([$releaseAsset('pterodactyl-discord-auth-v1.1.0.pteroext', 'https://evil.example/pterodactyl-discord-auth-v1.1.0.pteroext'), $validAssets[2]]),
+    'foreign checksum host refused' => $release([$validAssets[0], $releaseAsset('SHA256SUMS.txt', 'https://evil.example/SHA256SUMS.txt')]),
+    'oversized package refused' => $release([$releaseAsset('pterodactyl-discord-auth-v1.1.0.pteroext', $download, ReleasePayload::MAX_PACKAGE_BYTES + 1), $validAssets[2]]),
+    'zero size package refused' => $release([$releaseAsset('pterodactyl-discord-auth-v1.1.0.pteroext', $download, 0), $validAssets[2]]),
+    'oversized checksums refused' => $release([$validAssets[0], $releaseAsset('SHA256SUMS.txt', $checksumsUrl, ReleasePayload::MAX_CHECKSUMS_BYTES + 1)]),
+    'missing assets list refused' => $release([], ['assets' => null]),
+];
+foreach ($refusals as $label => $payload) {
+    $threw = false;
+    try {
+        ReleasePayload::parse($payload);
+    } catch (InvalidArgumentException) {
+        $threw = true;
+    }
+    check($label, $threw);
+}
 
 // --- Result --------------------------------------------------------------
 if ($failures !== []) {

@@ -1,7 +1,7 @@
 # Pterodactyl Discord Auth
 
 Pterodactyl Panel **v2.0.0**（Extension SDK 2.0）向けの **Discord OAuth2 ログイン拡張**です。
-Discord アカウントでのログイン、既存 Pterodactyl アカウントとの連携、管理者画面でのユーザー選択による Discord ID の連携・更新・解除、管理者専用の設定ページ／ユーザー用の連携ページを追加します。Panel 本体のファイルは変更しません。
+Discord アカウントでのログイン、既存 Pterodactyl アカウントとの連携、管理者画面でのユーザー選択による Discord ID の連携・更新・解除、管理者専用の設定ページ／ユーザー用の連携ページを追加します。v1.1.0 で **GitHub Releases 連携の自動アップデート**、**全ページの Yuushi-Labs フッター**、**Pterodactyl のログイン画面に合わせた連携ページ** を追加しました。Panel 本体のファイルは変更しません。
 
 - 拡張 ID: `discord-auth`
 - 対応: Panel `^2.0.0` / `@pterodactyl/sdk >=2.0.0 <3.0` / PHP `^8.3`
@@ -23,6 +23,8 @@ Discord アカウントでのログイン、既存 Pterodactyl アカウント�
 | ユーザー連携ページ | `/account/discord` | 自分の連携状態（Discord ユーザー名・ID・連携日時）、「Discord と連携する」「連携解除」。 |
 | 管理者による Discord ID 登録 | 管理画面 → Users → ユーザー編集 | `forms.extend('admin.user', …)` で「Discord ID」欄を追加。17〜20桁 Snowflake・ユニーク検証。登録した ID ですぐ Discord ログイン可能。 |
 | ログイン画面のボタン | `/auth/login` | スロット `auth.login.form.after` に「Discord でログイン」を描画。ゲストページでも確実に 1 つだけ表示されるよう、スロット未描画時の DOM フォールバック注入（多重挿入防止・クリーンアップ付き）を併用。 |
+| 自動アップデート | `/panel/discord-auth` の「アップデート」／毎日のスケジュール | GitHub Releases の最新バージョンを確認し、新しければ管理画面に通知＋「今すぐ更新」ボタンを表示。設定「自動アップデートを有効にする」を ON にすると毎日1回自動で取得・SHA-256 検証・上書き更新します（既定 OFF）。 |
+| 全ページフッター | パネルの全ページ（ログイン済み・ゲスト両方） | Pterodactyl の著作権表記（© 2015 - YYYY）の直下に `Yuushi-Labs 2026`（サーバー時刻が 2027 年以降なら `Yuushi-Labs 2026-YYYY`）を表示。`Pterodactyl-ja`・`self-serve` と同じ担当プロトコルで、複数拡張が有効でも 1 つだけ表示されます。 |
 
 ---
 
@@ -41,16 +43,16 @@ Pterodactyl-discord-auth/
 ├── routes/
 │   ├── root.php                    /discord-auth/*（OAuth、連携、2FA、解除）
 │   ├── client.php                  /api/client/extensions/discord-auth/status
-│   └── admin.php                   /api/admin/extensions/discord-auth/overview, users, users/{user:uuid}/link, links/{discordId}
+│   └── admin.php                   /api/admin/extensions/discord-auth/overview, users, users/{user:uuid}/link, links/{discordId}, updates/*
 ├── resources/views/
-│   ├── layout.blade.php            連携／2FA／メッセージページの共通レイアウト（自己完結 CSS）
+│   ├── layout.blade.php            Pterodactyl v2.0.0 のログイン画面（classic テーマ）に合わせた共通レイアウト（自己完結 CSS／ダーク・ライト対応）
 │   ├── link.blade.php              Pterodactyl アカウント連携フォーム
 │   ├── checkpoint.blade.php        2FA コード入力（Panel 本体の checkpoint API を fetch）
 │   └── message.blade.php           エラー・案内ページ
 ├── src/
 │   ├── DiscordAuthServiceProvider.php
 │   ├── Data/DiscordProfile.php
-│   ├── Exceptions/DiscordAuthException.php, DiscordLinkConflictException.php
+│   ├── Exceptions/DiscordAuthException.php, DiscordLinkConflictException.php, UpdateException.php
 │   ├── Fields/DiscordUserIdFields.php       管理者ユーザーフォームの Discord ID 欄
 │   ├── Http/Controllers/
 │   │   ├── DiscordAuthController.php        /login, /callback
@@ -58,23 +60,32 @@ Pterodactyl-discord-auth/
 │   │   ├── DiscordCheckpointController.php  /checkpoint
 │   │   ├── DiscordUnlinkController.php      POST /unlink
 │   │   ├── DiscordAccountController.php     client API /status
-│   │   └── DiscordAdminController.php       admin API /overview, /users, PUT・DELETE /users/{user:uuid}/link, DELETE /links/{discordId}
+│   │   ├── DiscordAdminController.php       admin API /overview, /users, PUT・DELETE /users/{user:uuid}/link, DELETE /links/{discordId}
+│   │   └── DiscordUpdateController.php      admin API /updates/status, /updates/check, /updates/apply, /updates/auto
 │   ├── Models/DiscordAuthLink.php
 │   ├── Services/DiscordOAuthClient.php      Discord OAuth2 3 エンドポイント
 │   ├── Services/DiscordAccountLinker.php    連携の作成・置換・解除
 │   ├── Services/DiscordSession.php          state / pending link / 2FA intent のセッション管理
+│   ├── Services/GitHubReleaseClient.php     GitHub Releases API／アセットダウンロード（リダイレクト検証付き）
+│   ├── Services/ExtensionUpdater.php        更新チェック・適用・毎日の自動更新
+│   ├── Services/UpdateStateStore.php        最終チェック／更新結果の保存（extension_settings の内部キー）
 │   └── Support/
 │       ├── DiscordConfig.php                .env 読み取り（.env パースのフォールバック付き）
 │       ├── DiscordSettings.php              拡張設定の型付きアクセス
+│       ├── ReleasePayload.php               リリース JSON の検証（下書き・プレリリース除外、SemVer、アセット検証）
+│       ├── ReleaseUrlPolicy.php             許可する GitHub URL（SSRF・リダイレクト先検証）
 │       ├── SafeRedirect.php                 オープンリダイレクト防止
+│       ├── SemVer.php                       X.Y.Z の厳密比較
+│       ├── Sha256Sums.php                   SHA256SUMS.txt の解析と hash_equals 検証
 │       ├── Snowflake.php                    Discord ID / Guild ID 検証
 │       └── UsernameGenerator.php            Discord 名から Pterodactyl ユーザー名生成
 ├── src/client/                              フロントエンド（Extension SDK 2.0）
-│   ├── index.tsx                            setup(): slots / screens / forms / guest fallback
+│   ├── index.tsx                            setup(): slots / screens / forms / guest fallback / footer
 │   ├── config.js, format.js                 純粋関数（単体テスト対象）
 │   ├── api.ts                               http 呼び出し
 │   ├── login/DiscordLoginSlot.tsx           ログイン画面スロット
 │   ├── login/guest-login-button.js          ゲストページ用フォールバック DOM 注入
+│   ├── footer/yuushi-labs-footer.js         全ページフッター（Yuushi-Labs 2026 / 2026-YYYY、他拡張との担当連携）
 │   ├── fields/DiscordUserIdField.tsx        管理画面のユーザーフォーム拡張
 │   ├── account/AccountDiscordScreen.tsx     /account/discord
 │   └── admin/AdminDiscordScreen.tsx         /panel/discord-auth
@@ -138,7 +149,7 @@ DISCORD_CLIENT_SECRET=ここにClient Secret
 2. Panel の管理画面 **Admin → Extensions** から `.pteroext` をアップロードしてインストール・有効化するか、Panel のディレクトリで CLI を実行します。
 
    ```sh
-   php artisan p:extension:install /path/to/pterodactyl-discord-auth-v1.0.2.pteroext --enable
+   php artisan p:extension:install /path/to/pterodactyl-discord-auth-v1.1.0.pteroext --enable
    ```
 
 3. Panel の `.env` に Discord の認証情報を追記し（3.2）、管理者ページ `/panel/discord-auth` で「Discord 認証」を有効にします（5章・6.1）。
@@ -157,6 +168,22 @@ DISCORD_CLIENT_SECRET=ここにClient Secret
    ```
 
 3. ブラウザをフルリロードすると新しいフロントエンドが読み込まれます。`.env`・拡張設定（`extension_settings`）・連携データ（`discord_auth_links`）はそのまま引き継がれます。
+
+> v1.1.0 からは管理画面 `/panel/discord-auth` の「アップデート」カードからも更新できます（「今すぐ確認」→「今すぐ更新」、または「自動アップデートを有効にする」で毎日1回の自動更新）。
+
+### 3.7 自動アップデート（GitHub Releases 連携）
+
+- **既定 OFF（安全側）**: 拡張を有効にすると、1日1回のスケジュール（`registerSchedule` → `discord-auth:update-check`、`->name()` → `->withoutOverlapping()` → `->daily()`）が GitHub Releases の最新版を確認し、結果を保存します。新しいバージョンがあれば管理画面 `/panel/discord-auth` の上部に通知と **「今すぐ更新」** ボタンが表示されます。
+- **手動**: 「今すぐ確認」ボタン（`POST /api/admin/extensions/discord-auth/updates/check`）でいつでも確認できます。
+- **ワンクリック更新**: 「今すぐ更新」（`POST …/updates/apply`）は [releases/latest](https://api.github.com/repos/yuushi-labs/Pterodactyl-discord-auth/releases/latest) を取得して以下をすべて満たした場合だけ、Panel v2.0.0 公式契約 `Pterodactyl\Contracts\Extensions\InstallsExtensions::install($path, enable: true, replace: true)` で上書きします。
+  1. 下書き・プレリリースでなく、タグが `vX.Y.Z`（`SemVer` の厳密な比較で現在版より新しい）であること
+  2. パッケージ（`pterodactyl-discord-auth-vX.Y.Z.pteroext` または `pterodactyl-discord-auth.pteroext`）と `SHA256SUMS.txt` が、GitHub Releases の許可された URL（`https://github.com/yuushi-labs/Pterodactyl-discord-auth/releases/download/...`）にあること
+  3. ダウンロードはリダイレクトを自動追従せず 1 ホップずつ検証（`github.com` のアセット URL と GitHub のアセット保存先 `objects.githubusercontent.com` / `release-assets.githubusercontent.com` の HTTPS のみ）。タイムアウト 30 秒、サイズ上限（パッケージ 20 MiB、チェックサム 64 KiB）
+  4. `SHA256SUMS.txt` に記載された SHA-256 とダウンロードしたパッケージの SHA-256 が **`hash_equals` で完全一致** すること
+  5. 一時ファイルは `finally` で必ず削除（成否を問わず）、更新処理は `Cache::lock` で二重実行を防止
+- **設定トグル**: `/panel/discord-auth` の「自動アップデートを有効にする」を ON（`auto_update`）にすると、日次のスケジュールが確認だけでなく自動適用も行います。OFF のままでも日次の確認と通知・手動更新は行われます。
+- **更新の実行**: 更新 API（`/updates/*`）はすべて admin API スタック＋ `RequireSessionAuthentication` の中にあり、コントローラでも `root_admin` を再確認します（403）。コア予約パス（`/settings`, `/icon`, `/enable`, `/disable`, `/forms`）は使いません。
+- 更新後はブラウザをフルリロードしてください。拡張設定・連携データは引き継がれます。
 
 ### 3.5 アンインストール
 
@@ -189,12 +216,12 @@ npm run check
 # 任意: PHP の純粋関数チェック
 php tests/php/run.php
 
-# 配布アーカイブ（release/ に discord-auth.pteroext と discord-auth-v1.0.2.pteroext。公開リリースでは
-# pterodactyl-discord-auth.pteroext / pterodactyl-discord-auth-v1.0.2.pteroext に改名して添付）
+# 配布アーカイブ（release/ に discord-auth.pteroext と discord-auth-v1.1.0.pteroext。公開リリースでは
+# pterodactyl-discord-auth.pteroext / pterodactyl-discord-auth-v1.1.0.pteroext に改名して添付）
 npm run pack
 ```
 
-Panel v2 の `p:extension:pack` でも同じ構成のアーカイブを作れます（既定の出力名は `discord-auth-1.0.2.pteroext`）。
+Panel v2 の `p:extension:pack` でも同じ構成のアーカイブを作れます（既定の出力名は `discord-auth-1.1.0.pteroext`）。
 
 ```sh
 php artisan p:extension:doctor /path/to/Pterodactyl-discord-auth
@@ -238,6 +265,10 @@ php artisan p:extension:pack   /path/to/Pterodactyl-discord-auth
 | PUT | `/users/{user:uuid}/link` | ボディ `{ "discord_id": "17〜20桁" }` でユーザーに Discord ID を連携、または現在の連携を上書き（セッション認証必須）。検証エラーは 422、別ユーザーが使っている Discord ID は 409。 |
 | DELETE | `/users/{user:uuid}/link` | 指定ユーザーの連携を解除（セッション認証必須、未登録なら 404）。 |
 | DELETE | `/links/{discordId}` | 指定 Discord ID の連携を解除（セッション認証必須）。 |
+| GET | `/updates/status` | 現在のバージョン、確認済みの最新バージョン、更新可否、`auto_update`、最終確認／更新日時、エラー（セッション認証必須）。 |
+| POST | `/updates/check` | GitHub Releases の最新版を今すぐ確認して結果を保存（セッション認証必須）。 |
+| POST | `/updates/apply` | 最新版をダウンロード・SHA-256 検証して上書きインストール（セッション認証必須、新しい版がなければ 422）。 |
+| POST | `/updates/auto` | ボディ `{ "enabled": true|false }` で「自動アップデートを有効にする」を保存（セッション認証必須）。 |
 | PATCH | `/api/admin/extensions/discord-auth/settings` | **Panel 本体の拡張設定 API**。設定定義（後述）にもとづいて検証・保存。 |
 
 `{user:uuid}` は Panel v2 の `User` モデルが `#[RouteKey('uuid')]` のためです（`{user}` だけでは数値 ID で解決されて 404 になる）。画面からは `user.uuid` を送ります。`/settings`・`/icon`・`/enable`・`/disable`・`/forms` は Panel が拡張用に予約しているパスなので使いません。
@@ -256,6 +287,7 @@ php artisan p:extension:pack   /path/to/Pterodactyl-discord-auth
 | `require_verified_email` | toggle | `true` | 同上 | 自動作成に Discord の `verified === true`（メール確認済み）を必須にする。 |
 | `allow_link_flow` | toggle | `true` | 同上 | 未連携時に `/discord-auth/link` の「Pterodactyl ログインで連携」画面を許可する。 |
 | `allowed_guild_ids` | list（17〜20桁の数字・最大10件） | `[]` | 同上 | 空なら全 Discord サーバーを許可。設定時は `guilds` スコープを要求し、いずれかのサーバーに参加しているアカウントのみ許可。 |
+| `auto_update` | toggle | `false` | 管理画面・Admin → Extensions のみ | ON で毎日1回のスケジュールが確認に加えて自動適用も行う（SHA-256 検証必須）。OFF でも日次確認・通知・「今すぐ更新」での手動更新は使える。 |
 
 `enabled` と `login_trigger` は `->frontend()->public()` のため、**ゲストのログイン画面にも `ctx.config` として届きます**（これが無いと Panel はゲストページに拡張バンドルを配信しません）。シークレットや `DISCORD_CLIENT_*` の値はフロントエンド構成に含まれません。
 
@@ -268,7 +300,10 @@ php artisan p:extension:pack   /path/to/Pterodactyl-discord-auth
 > **v1.0.1 での変更**: 管理者画面のパスを `/panel/settings/discord` から `/panel/discord-auth` に変更しました。Panel v2.0.0 のコア管理画面が先頭セグメント `settings` を使っているため、旧パスは `screen "settings/discord" collides with core in admin` で読み込みに失敗していました。v1.0.0 から更新する場合は `--replace` で入れ替えたあとブラウザをフルリロードしてください（旧 URL のブックマークは新しい URL に置き換えてください）。
 >
 > **v1.0.2 での変更**: 「ユーザー連携」カードを追加しました。ユーザーを検索して選び、Discord ユーザー ID を入力して連携・上書き更新・解除できます。
+>
+> **v1.1.0 での変更**: 「アップデート」カードを追加しました。GitHub Releases の確認、ワンクリック更新、自動アップデートの ON/OFF ができます。新しいバージョンがあるときは画面上部にも通知と「今すぐ更新」ボタンが表示されます。
 
+- **アップデート**: 現在のバージョン、確認済みの最新バージョン（更新可能ならバッジ表示）、最終チェック日時、Release ページへのリンク、最終更新結果、確認中／更新中のエラー表示。「今すぐ確認」「今すぐ更新（vX.Y.Z）」、「自動アップデートを有効にする」スイッチ（即時保存）。更新中はボタンを無効化し二重実行を防止します。
 - **環境変数の状態**: `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` が設定済みかどうか（設定済み／未設定の Badge のみ。値は返しません）、`DISCORD_REDIRECT_URI` 上書きの有無。
 - **Redirect URI**: コピー可能な形で表示（Discord Developer Portal に登録する値）。
 - **ログイン設定**: `enabled`（Switch）、`login_trigger`（Select）、`allow_registration`（Switch）、`require_verified_email`（Switch）、`allow_link_flow`（Switch）、`allowed_guild_ids`（TextArea、17〜20桁を検証してから保存）。保存は Panel 本体の `PATCH /api/admin/extensions/discord-auth/settings`。
@@ -295,6 +330,26 @@ php artisan p:extension:pack   /path/to/Pterodactyl-discord-auth
   - マーカー属性 `data-discord-auth-login-button` をスロット（`slot`）とフォールバック（`guest`）で共有し、**スロットが描画済みなら注入しない／後からスロットが描画されたらフォールバックを削除**します（常に最大 1 個）。
   - `MutationObserver` と `popstate` でページ遷移を監視し、`/auth/login` を離れるとボタンを除去。`installGuestLoginButton()` の戻り値／`uninstallGuestLoginButton()` で監視解除とボタン削除を行えます。
   - `login_trigger = auto` のときは、条件（ログインページ・未ログイン・`?local=1` なし・30 秒クールダウン外）を満たす場合のみ `/discord-auth/login` へ 1 回移動します。
+
+### 6.5 未連携時の連携ページ（Pterodactyl ログイン画面デザイン）
+
+- v1.1.0 で `resources/views/layout.blade.php` を Pterodactyl Panel v2.0.0 classic テーマのログイン画面（`AuthLayout` / `AuthCard`）に合わせて刷新しました。`/discord-auth/link`（未連携時の連携ページ）・`/discord-auth/checkpoint`（2FA）・案内ページ（`message`）が共通でこのレイアウトを使います。
+- パネルと同じトークン（`--background` / `--card` / `--primary` / `--border` / `--muted-foreground` / `--destructive` / `--radius`、トークンは Panel 同梱の `packages/sdk/panel.css` と同値）を使い、`<html class="dark">`（Pterodactyl 既定のダーク）と `:root`（ライト）の両方に対応します。テーマ情報（`$theme->htmlAttributes()` / `$theme->style()`）が利用できるときはパネルの現在のテーマ・スキーム（ライト/ダーク）に追従し、無い場合は `prefers-color-scheme` に従います。
+- ブランドロゴはパネルで設定されたロゴ（`$siteConfiguration['logo']`）があればそれを、無ければ Pterodactyl のマーク（SVG）を表示します。フォントはパネル同様 `IBM Plex Sans`（`/assets/fonts/ibm-plex-sans-latin-wght-normal.woff2`、無ければシステムフォント）。
+- カード（`md:` 以上で ブランド＋フォームの横並び、`xl:` で最大幅 43.75rem）、入力欄（2px ボーダー・`--radius * 0.6` の角丸・フォーカス時に `--primary` 枠とリング）、ボタン（`--primary` の塗り／`--border` のアウトライン、大文字・`tracking-wide`）、エラーのアラートはパネルのスキンに合わせています。
+- 画面下部に Pterodactyl の著作権表記（`© 2015 - YYYY Pterodactyl Software`）に続けて **`Yuushi-Labs 2026`**（サーバー時刻が 2027 年以降は `Yuushi-Labs 2026-YYYY`、PHP のサーバー年 `date('Y')` から算出）を表示します。
+- 既存の送信先（`POST /discord-auth/link`）・フィールド名（`user` / `password`）・`@csrf`・キャンセル（`POST /discord-auth/link/cancel`）・2FA ページの ID と `POST /auth/login/checkpoint` への fetch は**変更していません**。２FA の fetch 用に `<meta name="csrf-token">` を共通レイアウトに追加しました。
+
+### 6.6 全ページフッター（3 拡張連携プロトコル）
+
+- `src/client/footer/yuushi-labs-footer.js` が、ログイン済みページ（`PageFooter`）とゲストのログイン画面（`AuthCard`）の Pterodactyl 著作権表記（`pterodactyl.io` へのリンクを含む `2015` の行）の直下に `Yuushi-Labs 2026`、を挿入します。
+- **担当プロトコル**（`Pterodactyl-ja`・`self-serve` と共通）:
+  - 担当フラグ: `window.__yuushiLabsFooterOwner`（この拡張は `"discord-auth"`）
+  - DOM 属性: `data-yuushi-labs-footer="1"` と `data-owner="discord-auth"`
+  - すでに他拡張が `window.__yuushiLabsFooterOwner` を宣言済み **かつ** `[data-yuushi-labs-footer="1"]` が存在していれば、何もしません（譲る）。
+  - 未担当なら自分が担当を宣言し、**挿入直前にも** `[data-yuushi-labs-footer="1"]` が無いことを確認してから挿入します。
+- **サーバー年**: 同一オリジンへの `HEAD` リクエストの `Date` レスポンスヘッダーから年を取り、取得に失敗した場合のみブラウザの `new Date().getFullYear()` を使います。`<= 2026` は `Yuushi-Labs 2026`、`>= 2027` は `Yuushi-Labs 2026-${year}`。
+- SPA の画面遷移（フッターの再描画）に追従するため `MutationObserver` と `popstate` で監視し、`installYuushiLabsFooter(window, document)` の戻り値または `uninstallYuushiLabsFooter(document)` で後片付けできます。
 
 ---
 
@@ -387,11 +442,11 @@ php artisan p:extension:pack   /path/to/Pterodactyl-discord-auth
 
 | 検証 | コマンド | 結果 |
 | --- | --- | --- |
-| フロント単体テスト | `npm test`（Node 22.20.0） | 23 tests / 全通過（管理 API と `api.ts` のルート一致・`{user:uuid}`・Discord ID 入力検証の回帰テストを含む） |
+| フロント単体テスト | `npm test`（Node 22.20.0） | 40 tests / 全通過（管理 API と `api.ts` のルート一致・`{user:uuid}`・Discord ID 入力検証・SemVer/SHA-256/URL ポリシーは PHP 側・フッター 2026/2027・他拡張優先・重複防止・Blade の回帰テストを含む） |
 | TypeScript 型チェック | `npm run typecheck` | エラーなし |
 | ビルド | `npm run build`（`@pterodactyl/sdk/vite`、vite 6.4.6） | `dist/client.js` と画面チャンクを生成 |
-| PHP 純粋関数テスト | `php tests/php/run.php` | 70 checks / 全通過 |
-| PHP 構文チェック | `php -l`（全 `.php`、PHP 8.4.8） | すべて構文エラーなし（Blade テンプレートは対象外） |
+| PHP 純粋関数テスト | `php tests/php/run.php` | 111 checks / 全通過（SemVer・SHA-256SUMS・URL ポリシー・リリース JSON 検証を含む） |
+| PHP 構文チェック | `php -l`（全 `.php` と Blade テンプレート、PHP 8.4.8） | すべて構文エラーなし |
 
 ---
 

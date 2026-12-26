@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\Route;
 use Pterodactyl\Http\Middleware\Api\Admin\RequireSessionAuthentication;
 use YuushiLabs\DiscordAuth\Http\Controllers\DiscordAdminController;
+use YuushiLabs\DiscordAuth\Http\Controllers\DiscordUpdateController;
 
 /*
 |--------------------------------------------------------------------------
@@ -20,9 +21,19 @@ use YuushiLabs\DiscordAuth\Http\Controllers\DiscordAdminController;
 |
 | Paths under /api/admin/extensions/<id>/ that the panel reserves for itself:
 | /settings, /icon, /enable, /disable and /forms. These routes use /overview,
-| /users and /links instead.
+| /users, /links and /updates instead.
 |
 */
+
+// Updater: status, manual check, one-click apply and the auto-update toggle. The
+// root_admin check is repeated in the controller (403). Every route stays inside the
+// RequireSessionAuthentication group below, so an API key cannot run an update.
+Route::middleware(RequireSessionAuthentication::class)->group(function (): void {
+    Route::get('/updates/status', [DiscordUpdateController::class, 'status'])->name('updates.status');
+    Route::post('/updates/check', [DiscordUpdateController::class, 'check'])->name('updates.check');
+    Route::post('/updates/apply', [DiscordUpdateController::class, 'apply'])->name('updates.apply');
+    Route::post('/updates/auto', [DiscordUpdateController::class, 'auto'])->name('updates.auto');
+});
 
 // Read-only overview; the root_admin check is repeated in the controller.
 Route::get('/overview', [DiscordAdminController::class, 'overview'])->name('overview');

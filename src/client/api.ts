@@ -19,6 +19,7 @@ export interface AdminSettings {
     require_verified_email: boolean;
     allow_link_flow: boolean;
     allowed_guild_ids: string[];
+    auto_update: boolean;
 }
 
 export interface AdminLinkRow {
@@ -76,6 +77,25 @@ export interface AdminLinkResult {
     link: AdminLinkRow;
 }
 
+/** Result of the GitHub Releases backed updater (GET /updates/status and the update actions). */
+export interface UpdateStatus {
+    current_version: string;
+    auto_update: boolean;
+    latest_version: string | null;
+    latest_tag: string | null;
+    update_available: boolean;
+    release_url: string | null;
+    published_at: string | null;
+    checked_at: string | null;
+    check_error: string | null;
+    last_update_at: string | null;
+    last_update_attempt_at: string | null;
+    last_update_version: string | null;
+    last_update_error: string | null;
+    last_auto_run_at: string | null;
+    updated?: boolean;
+}
+
 /** The panel renders the current CSRF token in <meta name="csrf-token">. */
 export function csrfHeaders(): Record<string, string> {
     if (typeof document === 'undefined') return {};
@@ -130,4 +150,28 @@ export async function unlinkAdminUser(userUuid: string): Promise<void> {
 
 export async function deleteAdminLink(discordId: string): Promise<void> {
     await http.delete(`${ADMIN_BASE}/links/${encodeURIComponent(discordId)}`, { headers: csrfHeaders() });
+}
+
+/** Current version, known latest release and last update results. */
+export async function fetchUpdateStatus(): Promise<UpdateStatus> {
+    const response = await http.get(`${ADMIN_BASE}/updates/status`, { headers: csrfHeaders() });
+    return response.data as UpdateStatus;
+}
+
+/** Ask GitHub Releases for the latest stable version now. */
+export async function checkForUpdates(): Promise<UpdateStatus> {
+    const response = await http.post(`${ADMIN_BASE}/updates/check`, null, { headers: csrfHeaders() });
+    return response.data as UpdateStatus;
+}
+
+/** Download, verify SHA-256 and replace this extension with the latest release. */
+export async function applyUpdate(): Promise<UpdateStatus> {
+    const response = await http.post(`${ADMIN_BASE}/updates/apply`, null, { headers: csrfHeaders() });
+    return response.data as UpdateStatus;
+}
+
+/** Turn the daily automatic update on or off. */
+export async function setAutoUpdate(enabled: boolean): Promise<UpdateStatus> {
+    const response = await http.post(`${ADMIN_BASE}/updates/auto`, { enabled }, { headers: csrfHeaders() });
+    return response.data as UpdateStatus;
 }

@@ -97,12 +97,50 @@ test('every admin API call in api.ts maps to a route in routes/admin.php and vic
     );
     const serverSet = new Set(routes.map((route) => `${route.method} ${route.path}`));
 
-    for (const key of ['GET /overview', 'GET /users', 'PUT /users/{}/link', 'DELETE /users/{}/link', 'DELETE /links/{}']) {
+    for (const key of [
+        'GET /overview',
+        'GET /users',
+        'PUT /users/{}/link',
+        'DELETE /users/{}/link',
+        'DELETE /links/{}',
+        'GET /updates/status',
+        'POST /updates/check',
+        'POST /updates/apply',
+        'POST /updates/auto',
+    ]) {
         assert.ok(clientSet.has(key), `api.ts calls ${key}`);
         assert.ok(serverSet.has(key), `routes/admin.php defines ${key}`);
     }
 
     assert.deepEqual([...clientSet].sort(), [...serverSet].sort());
+});
+
+test('updater routes are session-only and re-check root_admin', () => {
+    const controller = read('src/Http/Controllers/DiscordUpdateController.php');
+    const updateRoutes = routes.filter((route) => route.path.startsWith('/updates/'));
+    assert.equal(updateRoutes.length, 4);
+    assert.match(controller, /abort_unless\(\$request->user\(\)\?->root_admin === true, 403\)/);
+    assert.match(controller, /\$this->updater->apply\(\)/);
+    assert.match(controller, /\$this->updater->check\(\)/);
+    assert.match(controller, /setAutoUpdate\(/);
+
+    const updater = read('src/Services/ExtensionUpdater.php');
+    assert.match(updater, /InstallsExtensions/);
+    assert.match(updater, /->install\(\$packagePath, true, true\)/);
+    assert.match(updater, /Sha256Sums::matches\(/);
+    assert.match(updater, /Cache::lock\(/);
+    assert.match(updater, /is_dir\(\$directory\)/);
+});
+
+test('the daily update schedule is named before withoutOverlapping and registers auto_update', () => {
+    const provider = read('src/DiscordAuthServiceProvider.php');
+    const nameIndex = provider.indexOf("->name('discord-auth:update-check')");
+    const overlapIndex = provider.indexOf('->withoutOverlapping(');
+    assert.ok(nameIndex > 0, 'schedule event is named');
+    assert.ok(overlapIndex > nameIndex, '->name() must come before ->withoutOverlapping()');
+    assert.match(provider, /->daily\(\)/);
+    assert.match(provider, /ExtensionSettingDefinition::make\('auto_update', 'auto_update', false/);
+    assert.match(provider, /registerSchedule\(/);
 });
 
 test('the admin screen sends the selected user uuid to the link endpoints', () => {

@@ -57,6 +57,17 @@ final class DiscordSettings
         return $this->settings->get('allow_link_flow', true) !== false;
     }
 
+    /** Whether the daily schedule may download and install a newer release automatically. */
+    public function autoUpdate(): bool
+    {
+        return $this->settings->get('auto_update', false) === true;
+    }
+
+    public function setAutoUpdate(bool $enabled): void
+    {
+        $this->settings->set('auto_update', $enabled);
+    }
+
     /** @return list<string> */
     public function allowedGuildIds(): array
     {
@@ -80,6 +91,7 @@ final class DiscordSettings
             'require_verified_email' => $this->requireVerifiedEmail(),
             'allow_link_flow' => $this->allowLinkFlow(),
             'allowed_guild_ids' => $this->allowedGuildIds(),
+            'auto_update' => $this->autoUpdate(),
         ];
     }
 }

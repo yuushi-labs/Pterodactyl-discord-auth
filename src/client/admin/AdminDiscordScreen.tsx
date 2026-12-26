@@ -20,16 +20,21 @@ import {
     type TableColumn,
 } from '@pterodactyl/sdk';
 import {
+    applyUpdate,
+    checkForUpdates,
     deleteAdminLink,
     fetchAdminOverview,
     fetchAdminUsers,
+    fetchUpdateStatus,
     linkAdminUser,
     saveAdminSettings,
+    setAutoUpdate,
     unlinkAdminUser,
     type AdminLinkRow,
     type AdminOverview,
     type AdminSettings,
     type AdminUserRow,
+    type UpdateStatus,
 } from '../api';
 import {
     formatDateTime,
@@ -47,6 +52,7 @@ interface FormState {
     requireVerifiedEmail: boolean;
     allowLinkFlow: boolean;
     guildIdsText: string;
+    autoUpdate: boolean;
 }
 
 function toFormState(settings: AdminSettings): FormState {
@@ -57,6 +63,7 @@ function toFormState(settings: AdminSettings): FormState {
         requireVerifiedEmail: settings.require_verified_email,
         allowLinkFlow: settings.allow_link_flow,
         guildIdsText: formatGuildIds(settings.allowed_guild_ids),
+        autoUpdate: settings.auto_update === true,
     };
 }
 
@@ -78,6 +85,11 @@ export default function AdminDiscordScreen(_props: ScreenComponentProps) {
     const [formError, setFormError] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
     const [deletingId, setDeletingId] = useState<string | null>(null);
+
+    // "アップデート" card: GitHub Releases status, manual check / one-click apply.
+    const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+    const [updateBusy, setUpdateBusy] = useState<'check' | 'apply' | 'auto' | null>(null);
+    const [updateLoadError, setUpdateLoadError] = useState<string | null>(null);
 
     // "ユーザー連携" card: user search, selected user and the Discord ID form.
     const [userQuery, setUserQuery] = useState('');
@@ -107,6 +119,82 @@ export default function AdminDiscordScreen(_props: ScreenComponentProps) {
     useEffect(() => {
         void load();
     }, [load]);
+
+    const loadUpdate = useCallback(async () => {
+        try {
+            setUpdateStatus(await fetchUpdateStatus());
+            setUpdateLoadError(null);
+        } catch (cause) {
+            setUpdateLoadError(httpErrorToHuman(cause));
+        }
+    }, []);
+
+    useEffect(() => {
+        void loadUpdate();
+    }, [loadUpdate]);
+
+    const onCheckUpdates = async () => {
+        setUpdateBusy('check');
+        try {
+            const next = await checkForUpdates();
+            setUpdateStatus(next);
+            setUpdateLoadError(null);
+            if (next.update_available && next.latest_version) {
+                toast.success(`新しいバージョン v${next.latest_version} が見つかりました。「今すぐ更新」から更新できます。`);
+            } else {
+                toast.success('最新バージョンを使用しています。');
+            }
+        } catch (cause) {
+            toast.error(httpErrorToHuman(cause));
+            await loadUpdate();
+        } finally {
+            setUpdateBusy(null);
+        }
+    };
+
+    const onApplyUpdate = async () => {
+        const target = updateStatus?.latest_version;
+        if (!target) return;
+        if (
+            !window.confirm(
+                `v${target} に更新しますか？\nGitHub Releases からパッケージと SHA256SUMS.txt を取得し、SHA-256 が完全一致した場合だけ上書きします。更新後はページをフルリロードしてください。`,
+            )
+        ) {
+            return;
+        }
+
+        setUpdateBusy('apply');
+        try {
+            const next = await applyUpdate();
+            setUpdateStatus(next);
+            setUpdateLoadError(null);
+            toast.success(`v${next.last_update_version ?? target} に更新しました。ページをフルリロードして新しい画面を読み込んでください。`);
+        } catch (cause) {
+            toast.error(httpErrorToHuman(cause));
+            await loadUpdate();
+        } finally {
+            setUpdateBusy(null);
+        }
+    };
+
+    const onToggleAutoUpdate = async (checked: boolean) => {
+        setUpdateBusy('auto');
+        try {
+            const next = await setAutoUpdate(checked);
+            setUpdateStatus(next);
+            setForm((current) => (current === null ? current : { ...current, autoUpdate: next.auto_update }));
+            toast.success(
+                next.auto_update
+                    ? '自動アップデートを有効にしました（毎日1回チェックし、新しければ更新します）。'
+                    : '自動アップデートを無効にしました（毎日の確認と手動更新は引き続き使えます）。',
+            );
+        } catch (cause) {
+            toast.error(httpErrorToHuman(cause));
+            await loadUpdate();
+        } finally {
+            setUpdateBusy(null);
+        }
+    };
 
     const loadUsers = useCallback(async (search: string) => {
         const seq = ++userRequestSeq.current;
@@ -178,6 +266,7 @@ export default function AdminDiscordScreen(_props: ScreenComponentProps) {
             require_verified_email: form.requireVerifiedEmail,
             allow_link_flow: form.allowLinkFlow,
             allowed_guild_ids: parsed.valid,
+            auto_update: form.autoUpdate,
         };
 
         setSaving(true);
@@ -413,6 +502,134 @@ export default function AdminDiscordScreen(_props: ScreenComponentProps) {
                 title='Discord 認証'
                 description='Discord OAuth2 ログインの設定、リダイレクト URL の確認、連携済みユーザーの管理を行います。シークレットは .env にのみ保存され、この画面には表示されません。'
             />
+
+            {updateStatus?.update_available && updateStatus.latest_version && (
+                <div style={{ marginBottom: '1rem' }}>
+                    <Alert type='info' title={`新しいバージョン v${updateStatus.latest_version} が利用可能です`}>
+                        <p style={{ margin: '0 0 0.75rem' }}>
+                            現在 v{updateStatus.current_version} を使用しています。「今すぐ更新」を押すと、GitHub Releases から取得したパッケージの SHA-256
+                            を検証してから上書き更新します。
+                        </p>
+                        <Button
+                            color='primary'
+                            size='small'
+                            isLoading={updateBusy === 'apply'}
+                            disabled={updateBusy !== null}
+                            onClick={() => void onApplyUpdate()}
+                        >
+                            今すぐ更新（v{updateStatus.latest_version}）
+                        </Button>
+                    </Alert>
+                </div>
+            )}
+
+            <div style={{ marginBottom: '1rem' }}>
+                <Card title='アップデート'>
+                    {updateLoadError && (
+                        <Alert type='warning' title='アップデート情報を読み込めませんでした'>
+                            <p style={{ margin: '0 0 0.5rem' }}>{updateLoadError}</p>
+                            <Button size='small' isSecondary onClick={() => void loadUpdate()}>
+                                再読み込み
+                            </Button>
+                        </Alert>
+                    )}
+
+                    {updateStatus === null && updateLoadError === null && (
+                        <div style={{ minHeight: '4rem' }} />
+                    )}
+
+                    {updateStatus && (
+                        <div style={{ display: 'grid', gap: '0.75rem' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                <span>
+                                    現在のバージョン: <strong>v{updateStatus.current_version}</strong>
+                                </span>
+                                {updateStatus.latest_version && (
+                                    <Badge tone={updateStatus.update_available ? 'warning' : 'success'} variant='soft'>
+                                        {updateStatus.update_available
+                                            ? `最新: v${updateStatus.latest_version}（更新可能）`
+                                            : `最新: v${updateStatus.latest_version}`}
+                                    </Badge>
+                                )}
+                                <Badge tone={updateStatus.auto_update ? 'info' : 'neutral'} variant='soft'>
+                                    {updateStatus.auto_update ? '自動アップデート ON' : '自動アップデート OFF'}
+                                </Badge>
+                            </div>
+
+                            <div style={{ fontSize: '0.85rem', opacity: 0.85 }}>
+                                最終チェック: {formatDateTime(updateStatus.checked_at)}
+                                {updateStatus.release_url && (
+                                    <>
+                                        {' ・ '}
+                                        <a
+                                            href={updateStatus.release_url}
+                                            target='_blank'
+                                            rel='noopener noreferrer'
+                                            style={{ color: 'inherit', textDecoration: 'underline' }}
+                                        >
+                                            GitHub のリリースページ
+                                        </a>
+                                    </>
+                                )}
+                            </div>
+
+                            {updateStatus.check_error && (
+                                <Alert type='warning' title='最新バージョンを確認できませんでした'>
+                                    {updateStatus.check_error}
+                                </Alert>
+                            )}
+
+                            {updateStatus.last_update_error && (
+                                <Alert type='danger' title='前回の更新に失敗しました'>
+                                    {updateStatus.last_update_error}
+                                </Alert>
+                            )}
+
+                            {updateStatus.last_update_version && !updateStatus.last_update_error && (
+                                <p style={{ margin: 0, fontSize: '0.85rem', opacity: 0.85 }}>
+                                    最終更新: v{updateStatus.last_update_version}（{formatDateTime(updateStatus.last_update_at)}）
+                                </p>
+                            )}
+
+                            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                <Button
+                                    size='small'
+                                    isSecondary
+                                    isLoading={updateBusy === 'check'}
+                                    disabled={updateBusy !== null}
+                                    onClick={() => void onCheckUpdates()}
+                                >
+                                    今すぐ確認
+                                </Button>
+                                {updateStatus.update_available && updateStatus.latest_version && (
+                                    <Button
+                                        color='primary'
+                                        size='small'
+                                        isLoading={updateBusy === 'apply'}
+                                        disabled={updateBusy !== null}
+                                        onClick={() => void onApplyUpdate()}
+                                    >
+                                        今すぐ更新（v{updateStatus.latest_version}）
+                                    </Button>
+                                )}
+                            </div>
+
+                            <Switch
+                                checked={updateStatus.auto_update}
+                                disabled={updateBusy === 'auto'}
+                                onChange={(checked) => void onToggleAutoUpdate(checked)}
+                                label='自動アップデートを有効にする'
+                                description='ON にすると毎日1回 GitHub Releases の最新版を確認し、新しいバージョンがあれば SHA-256 を検証してから自動で上書き更新します（既定 OFF）。OFF でも毎日の確認と管理画面での通知は行われ、「今すぐ更新」から手動で更新できます。'
+                            />
+
+                            <p style={{ margin: 0, fontSize: '0.8rem', opacity: 0.75 }}>
+                                更新パッケージは yuushi-labs/Pterodactyl-discord-auth の GitHub Releases からのみ取得し、SHA256SUMS.txt の SHA-256
+                                と完全一致した場合だけインストールします。更新後はブラウザをフルリロードしてください。
+                            </p>
+                        </div>
+                    )}
+                </Card>
+            </div>
 
             {loadError && (
                 <div style={{ marginBottom: '1rem' }}>

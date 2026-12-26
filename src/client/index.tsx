@@ -3,6 +3,7 @@ import { parsePublicConfig } from './config.js';
 import DiscordLoginSlot from './login/DiscordLoginSlot';
 import { installGuestLoginButton } from './login/guest-login-button.js';
 import DiscordUserIdField, { type DiscordIdValues } from './fields/DiscordUserIdField';
+import { installYuushiLabsFooter } from './footer/yuushi-labs-footer.js';
 
 export default definePterodactylExtension({
     setup({ config, slots, screens, forms }) {
@@ -15,6 +16,11 @@ export default definePterodactylExtension({
         // Fallback DOM button / auto-redirect for guest routes (no ui.views / ui.screens there).
         if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             installGuestLoginButton(window, document, parsed);
+
+            // "Yuushi-Labs 2026" below Pterodactyl's copyright line on every page (guests and
+            // signed-in users alike). The other Yuushi-Labs extensions run the same protocol
+            // and yield to whoever rendered the line first, so it is never shown twice.
+            installYuushiLabsFooter(window, document);
         }
 
         // /panel/discord-auth (admin area) and /account/discord (account area).

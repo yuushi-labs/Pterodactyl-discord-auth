@@ -5,5 +5,5 @@
 @section('back-label', $backLabel)
 
 @section('content')
-    <p>{{ $body }}</p>
+    <div class="yuushi-alert yuushi-alert-warning" role="status">{{ $body }}</div>
 @endsection

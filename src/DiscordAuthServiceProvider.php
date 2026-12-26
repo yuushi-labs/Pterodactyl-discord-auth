@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace YuushiLabs\DiscordAuth;
 
+use Illuminate\Console\Scheduling\Schedule;
 use Pterodactyl\Extensions\ExtensionProvider;
 use Pterodactyl\Models\User;
 use Pterodactyl\Services\Extensions\ExtensionSettingDefinition;
 use Pterodactyl\Services\Extensions\ExtensionSettingsDefinition;
 use YuushiLabs\DiscordAuth\Fields\DiscordUserIdFields;
+use YuushiLabs\DiscordAuth\Services\ExtensionUpdater;
 use YuushiLabs\DiscordAuth\Support\DiscordSettings;
 
 final class DiscordAuthServiceProvider extends ExtensionProvider
@@ -33,6 +35,16 @@ final class DiscordAuthServiceProvider extends ExtensionProvider
 
         // "Discord ID" field on the admin user create/edit form.
         $this->registerFields(User::class, DiscordUserIdFields::class);
+
+        // Daily GitHub Releases check (and automatic replace only while `auto_update` is ON).
+        // The panel's scheduler keeps this task alive only while the extension is enabled.
+        $this->registerSchedule(static function (Schedule $schedule): void {
+            // name() must come before withoutOverlapping(): Laravel derives the mutex name
+            // from it and throws when an unnamed event asks to prevent overlapping.
+            $schedule->call(static function (): void {
+                app(ExtensionUpdater::class)->runScheduled();
+            })->name('discord-auth:update-check')->withoutOverlapping()->daily();
+        });
 
         $this->registerSettings(new ExtensionSettingsDefinition($this->settings(), [
             ExtensionSettingDefinition::make('enabled', 'enabled', false, ['boolean'])
@@ -82,6 +94,12 @@ final class DiscordAuthServiceProvider extends ExtensionProvider
                 ->help('1行に1つ、17〜20桁の Guild ID を入力します。空ならすべての Discord サーバーを許可します。1つ以上入力すると、そのサーバーに参加している Discord アカウントだけがログインできます（guilds スコープを要求します）。')
                 ->list(['regex:/^[0-9]{17,20}$/'], 10)
                 ->tab('連携'),
+
+            ExtensionSettingDefinition::make('auto_update', 'auto_update', false, ['boolean'])
+                ->label('自動アップデートを有効にする')
+                ->help('ON にすると、毎日1回 GitHub Releases の最新版を確認し、新しいバージョンがあれば SHA-256 を検証してから自動で上書き更新します（既定は OFF。OFF でも毎日の確認と管理画面の通知は行われ、ボタンから手動で更新できます）。')
+                ->field('toggle')
+                ->tab('アップデート'),
         ]));
     }
 }

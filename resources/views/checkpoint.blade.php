@@ -7,7 +7,7 @@
 @section('content')
     <p>この Pterodactyl アカウントは二要素認証（2FA）が有効です。認証アプリに表示される6桁のコード、またはリカバリコードを入力してください。</p>
 
-    <div id="discord-checkpoint-error" class="dca-error" role="alert" hidden></div>
+    <div id="discord-checkpoint-error" class="yuushi-alert yuushi-alert-danger" role="alert" hidden></div>
 
     <form id="discord-checkpoint-form"
           method="POST"
@@ -15,29 +15,34 @@
           data-confirmation-token="{{ $confirmationToken }}"
           data-success-redirect="{{ $successRedirect }}"
           novalidate>
-        <label for="discord-checkpoint-code" id="discord-checkpoint-label">認証コード（6桁）</label>
-        <input
-            id="discord-checkpoint-code"
-            name="authentication_code"
-            type="text"
-            inputmode="numeric"
-            autocomplete="one-time-code"
-            pattern="[0-9]{6}"
-            maxlength="6"
-            required
-            autofocus
-        >
+        <div class="yuushi-mt-6">
+            <label class="yuushi-label" for="discord-checkpoint-code" id="discord-checkpoint-label">認証コード（6桁）</label>
+            <input
+                class="yuushi-input"
+                id="discord-checkpoint-code"
+                name="authentication_code"
+                type="text"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                pattern="[0-9]{6}"
+                maxlength="6"
+                required
+                autofocus
+            >
+        </div>
 
-        <label class="dca-checkbox" for="discord-checkpoint-recovery">
+        <label class="yuushi-checkbox" for="discord-checkpoint-recovery">
             <input id="discord-checkpoint-recovery" type="checkbox">
             <span>リカバリコードを使う</span>
         </label>
 
-        <button type="submit" id="discord-checkpoint-submit" class="dca-primary">認証してログイン</button>
+        <div class="yuushi-mt-6">
+            <button type="submit" id="discord-checkpoint-submit" class="yuushi-button yuushi-button-primary">認証してログイン</button>
+        </div>
     </form>
 
     <noscript>
-        <div class="dca-alert">このページでは JavaScript を有効にしてください。</div>
+        <div class="yuushi-alert yuushi-alert-warning yuushi-mt-4">このページでは JavaScript を有効にしてください。</div>
     </noscript>
 
     <script>
