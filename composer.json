@@ -1,0 +1,17 @@
+{
+    "name": "yuushi-labs/pterodactyl-discord-auth",
+    "description": "Discord OAuth2 login and account linking extension for Pterodactyl Panel v2.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.3"
+    },
+    "autoload": {
+        "psr-4": {
+            "YuushiLabs\\DiscordAuth\\": "src/"
+        }
+    },
+    "config": {
+        "autoloader-suffix": "PterodactylDiscordAuthExtension"
+    }
+}

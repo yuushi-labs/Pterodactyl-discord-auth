@@ -1,0 +1,306 @@
+# Pterodactyl Discord Auth
+
+Pterodactyl Panel **v2.0.0**（Extension SDK 2.0）向けの **Discord OAuth2 ログイン拡張**です。
+Discord アカウントでのログイン、既存 Pterodactyl アカウントとの連携、管理者によるユーザー設定への Discord ID 登録、管理者専用の設定ページ／ユーザー用の連携ページを追加します。Panel 本体のファイルは変更しません。
+
+- 拡張 ID: `discord-auth`
+- 対応: Panel `^2.0.0` / `@pterodactyl/sdk >=2.0.0 <3.0` / PHP `^8.3`
+- 必須の追加 Composer パッケージ: なし（Panel 本体のクラスと契約のみ使用）
+
+---
+
+## 1. 機能一覧
+
+| 機能 | 場所 | 説明 |
+| --- | --- | --- |
+| Discord でログイン | `/discord-auth/login` → `/discord-auth/callback` | OAuth2 Authorization Code フロー。`state`（256-bit・10分・1回限り）で CSRF 対策。 |
+| 未連携時の連携画面 | `/discord-auth/link`（GET/POST） | 「この Discord アカウントはまだ Pterodactyl アカウントに連携されていません」を表示し、ユーザー名/メール＋パスワードで認証して紐づけ＆ログイン。 |
+| 新規アカウント自動作成 | コールバック内 | 管理者が許可した場合のみ。**常に一般ユーザー（`root_admin = false`）**、Discord のメール確認済み（`verified`）を既定で必須。 |
+| 二要素認証（2FA）対応 | `/discord-auth/checkpoint` | 2FA 有効アカウントは Panel 標準の `CompletesLogins` でチェックポイントを発行し、Panel 本体の `POST /auth/login/checkpoint`（TOTP／リカバリコード）で完了。 |
+| 連携解除（本人） | `POST /discord-auth/unlink` ／ `/account/discord` | ログイン中のユーザーが自分の連携を解除（CSRF・要ログイン・確認ダイアログあり）。 |
+| 管理者設定ページ | `/panel/settings/discord` | `.env` の設定有無（boolean のみ）、Redirect URI のコピー、ON/OFF・新規登録許可・許可 Guild ID・ログイントリガー、連携済みユーザー一覧と解除。 |
+| ユーザー連携ページ | `/account/discord` | 自分の連携状態（Discord ユーザー名・ID・連携日時）、「Discord と連携する」「連携解除」。 |
+| 管理者による Discord ID 登録 | 管理画面 → Users → ユーザー編集 | `forms.extend('admin.user', …)` で「Discord ID」欄を追加。17〜20桁 Snowflake・ユニーク検証。登録した ID ですぐ Discord ログイン可能。 |
+| ログイン画面のボタン | `/auth/login` | スロット `auth.login.form.after` に「Discord でログイン」を描画。ゲストページでも確実に 1 つだけ表示されるよう、スロット未描画時の DOM フォールバック注入（多重挿入防止・クリーンアップ付き）を併用。 |
+
+---
+
+## 2. ディレクトリ構成
+
+```
+Pterodactyl-discord-auth/
+├── extension.json                  拡張マニフェスト（provider / autoload / routes.root / ui.screens）
+├── composer.json                   PSR-4 と autoloader-suffix
+├── package.json / tsconfig.json / vite.config.mjs
+├── .env.example                    Panel の .env に追記するキーの見本
+├── database/migrations/
+│   └── 2026_12_26_000001_create_discord_auth_links_table.php   discord_auth_links テーブル
+├── routes/
+│   ├── root.php                    /discord-auth/*（OAuth、連携、2FA、解除）
+│   ├── client.php                  /api/client/extensions/discord-auth/status
+│   └── admin.php                   /api/admin/extensions/discord-auth/overview, links/{discordId}
+├── resources/views/
+│   ├── layout.blade.php            連携／2FA／メッセージページの共通レイアウト（自己完結 CSS）
+│   ├── link.blade.php              Pterodactyl アカウント連携フォーム
+│   ├── checkpoint.blade.php        2FA コード入力（Panel 本体の checkpoint API を fetch）
+│   └── message.blade.php           エラー・案内ページ
+├── src/
+│   ├── DiscordAuthServiceProvider.php
+│   ├── Data/DiscordProfile.php
+│   ├── Exceptions/DiscordAuthException.php, DiscordLinkConflictException.php
+│   ├── Fields/DiscordUserIdFields.php       管理者ユーザーフォームの Discord ID 欄
+│   ├── Http/Controllers/
+│   │   ├── DiscordAuthController.php        /login, /callback
+│   │   ├── DiscordLinkController.php        /link, /link (POST), /link/cancel, /link/finish
+│   │   ├── DiscordCheckpointController.php  /checkpoint
+│   │   ├── DiscordUnlinkController.php      POST /unlink
+│   │   ├── DiscordAccountController.php     client API /status
+│   │   └── DiscordAdminController.php       admin API /overview, DELETE /links/{discordId}
+│   ├── Models/DiscordAuthLink.php
+│   ├── Services/DiscordOAuthClient.php      Discord OAuth2 3 エンドポイント
+│   ├── Services/DiscordAccountLinker.php    連携の作成・置換・解除
+│   ├── Services/DiscordSession.php          state / pending link / 2FA intent のセッション管理
+│   └── Support/
+│       ├── DiscordConfig.php                .env 読み取り（.env パースのフォールバック付き）
+│       ├── DiscordSettings.php              拡張設定の型付きアクセス
+│       ├── SafeRedirect.php                 オープンリダイレクト防止
+│       ├── Snowflake.php                    Discord ID / Guild ID 検証
+│       └── UsernameGenerator.php            Discord 名から Pterodactyl ユーザー名生成
+├── src/client/                              フロントエンド（Extension SDK 2.0）
+│   ├── index.tsx                            setup(): slots / screens / forms / guest fallback
+│   ├── config.js, format.js                 純粋関数（単体テスト対象）
+│   ├── api.ts                               http 呼び出し
+│   ├── login/DiscordLoginSlot.tsx           ログイン画面スロット
+│   ├── login/guest-login-button.js          ゲストページ用フォールバック DOM 注入
+│   ├── fields/DiscordUserIdField.tsx        管理画面のユーザーフォーム拡張
+│   ├── account/AccountDiscordScreen.tsx     /account/discord
+│   └── admin/AdminDiscordScreen.tsx         /panel/settings/discord
+└── test/, tests/php/                        フロント（node --test）／PHP 純粋関数チェック
+```
+
+---
+
+## 3. セットアップ
+
+### 3.1 Discord Developer Portal
+
+1. [Discord Developer Portal](https://discord.com/developers/applications) で **New Application** を作成します。
+2. **OAuth2** ページで Client ID と Client Secret を確認します（Client Secret は再表示できないので安全に保管）。
+3. **OAuth2 → Redirects** に、下記の Redirect URI を **完全一致**で追加します。
+   - 既定: `https://<パネルのドメイン>/discord-auth/callback`
+   - 正確な値は、インストール後の管理者ページ `/panel/settings/discord`（後述）に表示される Redirect URI をコピーできます。
+4. 要求するスコープは拡張側で指定するため、Portal 側でのスコープ設定は不要です。
+   - 通常: `identify` `email`
+   - 「許可する Discord サーバー」を 1 つ以上設定した場合: `guilds` も要求
+
+### 3.2 `.env` の設定
+
+Panel の `.env` に以下を追記します（`.env.example` も同梱）。
+
+```dotenv
+DISCORD_CLIENT_ID=ここにClient ID
+DISCORD_CLIENT_SECRET=ここにClient Secret
+# 任意。未指定なら https://<パネル>/discord-auth/callback を自動生成
+# DISCORD_REDIRECT_URI=https://panel.example.com/discord-auth/callback
+```
+
+| キー | 必須 | 説明 |
+| --- | --- | --- |
+| `DISCORD_CLIENT_ID` | ○ | Discord アプリケーションの Client ID（数字）。15〜25 桁の数字のみ有効。 |
+| `DISCORD_CLIENT_SECRET` | ○ | Client Secret。**DB にもフロントエンドにも保存・出力されません**（管理者ページは設定済みかどうかの boolean のみ表示）。 |
+| `DISCORD_REDIRECT_URI` | 任意 | Redirect URI の上書き。`http(s)://…` 形式のみ受け付け、不正な値は無視して自動生成にフォールバック。 |
+
+> 拡張はプロセスの環境変数（`$_ENV` / `$_SERVER` / `getenv`）を読み、Panel が設定キャッシュを使っていて `.env` が読み込まれない場合は `.env` ファイルを読み取り専用で解析して同じキーを探します。それでも反映されない場合は `php artisan config:clear`（または設定キャッシュの再生成）を行ってください。
+
+### 3.3 ビルドとインストール
+
+```sh
+# 依存の取得（SDK 2.0.0。Panel チェックアウトの SDK をローカルで使う場合も package.json は改変しないこと）
+npm install
+
+# テスト（node --test）・型チェック（tsc）・ビルド（vite build → dist/client.js と画面チャンク）
+npm run check
+
+# 任意: PHP の純粋関数チェック
+php tests/php/run.php
+```
+
+Panel v2 の実行環境に合わせて配布アーカイブを作ります。
+
+```sh
+php artisan p:extension:doctor /path/to/Pterodactyl-discord-auth
+php artisan p:extension:pack   /path/to/Pterodactyl-discord-auth
+```
+
+作成した `.pteroext` を **Admin → Extensions** からインストール・有効化するか、CLI で:
+
+```sh
+php artisan p:extension:install /path/to/discord-auth.pteroext --enable
+```
+
+有効化時に `database/migrations` のマイグレーションが自動実行され、`discord_auth_links` テーブルが作成されます。フロントエンドの変更（設定変更・更新）は **次のフルページロード** から反映されます。
+
+> ローカル開発で Panel チェックアウト内の `packages/sdk` を参照する場合は `npm install --save-dev /path/to/panel/packages/sdk` のように一時的に入れ、`package.json` / lockfile に `file:` パスを**残さない**ようにしてください。`tsconfig.json` の `preserveSymlinks: true` はそのまま維持してください。
+
+---
+
+## 4. ルート一覧
+
+### 4.1 ルートパス（マニフェストの `routes.root: ["discord-auth"]`、`web` ミドルウェア＋`throttle:extensions.root`）
+
+| メソッド | パス | 認証 | レート制限 | 役割 |
+| --- | --- | --- | --- | --- |
+| GET | `/discord-auth/login` | ゲスト可（ログイン中は自動で連携モード） | 30/分 | `state` 生成→セッション保存→Discord Authorize URL へリダイレクト。任意で `?redirect=/内部パス`（安全検証あり）。 |
+| GET | `/discord-auth/callback` | ゲスト可（連携モードはログイン中のみ） | 30/分 | `state` 検証→トークン交換→`/users/@me`（＋必要なら `/users/@me/guilds`）。ログイン／連携／自動作成／pending 保存を分岐。 |
+| GET | `/discord-auth/link` | ゲスト | 既定（120/分） | 連携フォーム表示。pending が無い・期限切れは案内ページ。 |
+| POST | `/discord-auth/link` | ゲスト | 10/分 | ユーザー名/メール＋パスワード検証→連携→ログイン（2FA 有効なら checkpoint 経由）。 |
+| POST | `/discord-auth/link/cancel` | ゲスト | 既定 | pending 破棄→`/auth/login`。 |
+| GET | `/discord-auth/link/finish` | 要ログイン（`auth`,`auth.session`,`RequireTwoFactorAuthentication`） | 既定 | 2FA 完了後の連携確定→`/account/discord?linked=1`。 |
+| GET | `/discord-auth/checkpoint` | ゲスト（要 pending checkpoint） | 既定 | 2FA コード入力ページ。Panel 本体の `POST /auth/login/checkpoint` を fetch で呼ぶ。 |
+| POST | `/discord-auth/unlink` | 要ログイン（`auth`,`auth.session`,`RequireTwoFactorAuthentication`） | 既定 | 自分の連携を解除（JSON またはリダイレクト）。 |
+
+すべて `web` グループの CSRF 保護下にあります（POST は `@csrf` または `X-CSRF-TOKEN` 必須）。
+
+### 4.2 クライアント API（`/api/client/extensions/discord-auth`）
+
+| メソッド | パス | 役割 |
+| --- | --- | --- |
+| GET | `/status` | ログイン中ユーザーの連携状態（`linked`, `discord_id`, `discord_username`, `discord_avatar`, `linked_at`, `enabled`, `configured`）。 |
+
+### 4.3 管理 API（`/api/admin/extensions/discord-auth`、管理者 API スタック＝root 管理者のみ）
+
+| メソッド | パス | 役割 |
+| --- | --- | --- |
+| GET | `/overview` | `.env` 状態（boolean のみ）、Redirect URI、拡張設定、連携済みユーザー一覧（最新 500 件＋総数）。 |
+| DELETE | `/links/{discordId}` | 指定 Discord ID の連携を解除（セッション認証必須）。 |
+| PATCH | `/api/admin/extensions/discord-auth/settings` | **Panel 本体の拡張設定 API**。設定定義（後述）にもとづいて検証・保存。 |
+
+---
+
+## 5. 設定項目（`extension_settings`）
+
+拡張の設定は Panel の `extension_settings` テーブル（SDK の `registerSettings`）に保存されます。管理者ページ `/panel/settings/discord` と、Panel 標準の **Admin → Extensions** の拡張設定フォームの両方から変更できます。
+
+| キー | 型 | 既定 | 公開先 | 説明 |
+| --- | --- | --- | --- | --- |
+| `enabled` | toggle | `false` | フロント・ゲスト | Discord 認証全体の ON/OFF。OFF で `/discord-auth/*` のログイン・連携・コールバックが停止。 |
+| `login_trigger` | select (`button` / `auto`) | `button` | フロント・ゲスト | `button`: ログイン画面にボタン表示。`auto`: 加えて `/auth/login` を開くと自動で `/discord-auth/login` へ移動（`?local=1` で回避、30 秒クールダウンあり）。 |
+| `allow_registration` | toggle | `false` | フロント設定（サインイン後のみ） | 未連携 Discord アカウントの新規 Pterodactyl アカウント自動作成を許可。作成されるのは常に一般ユーザー。 |
+| `require_verified_email` | toggle | `true` | 同上 | 自動作成に Discord の `verified === true`（メール確認済み）を必須にする。 |
+| `allow_link_flow` | toggle | `true` | 同上 | 未連携時に `/discord-auth/link` の「Pterodactyl ログインで連携」画面を許可する。 |
+| `allowed_guild_ids` | list（17〜20桁の数字・最大10件） | `[]` | 同上 | 空なら全 Discord サーバーを許可。設定時は `guilds` スコープを要求し、いずれかのサーバーに参加しているアカウントのみ許可。 |
+
+`enabled` と `login_trigger` は `->frontend()->public()` のため、**ゲストのログイン画面にも `ctx.config` として届きます**（これが無いと Panel はゲストページに拡張バンドルを配信しません）。シークレットや `DISCORD_CLIENT_*` の値はフロントエンド構成に含まれません。
+
+---
+
+## 6. 画面
+
+### 6.1 管理者ページ `/panel/settings/discord`
+
+- **環境変数の状態**: `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` が設定済みかどうか（設定済み／未設定の Badge のみ。値は返しません）、`DISCORD_REDIRECT_URI` 上書きの有無。
+- **Redirect URI**: コピー可能な形で表示（Discord Developer Portal に登録する値）。
+- **ログイン設定**: `enabled`（Switch）、`login_trigger`（Select）、`allow_registration`（Switch）、`require_verified_email`（Switch）、`allow_link_flow`（Switch）、`allowed_guild_ids`（TextArea、17〜20桁を検証してから保存）。保存は Panel 本体の `PATCH /api/admin/extensions/discord-auth/settings`。
+- **連携済みユーザー**: Pterodactyl ユーザー名・メール・管理者フラグ、Discord ユーザー名・ID、連携日時、行ごとの「連携解除」（確認ダイアログあり）。
+- 権限: `area: admin` の画面は root 管理者のみ。API 側でも `root_admin` を再確認（不足時 403）。
+
+### 6.2 ユーザー画面 `/account/discord`
+
+- 連携状態: 連携済みなら Discord ユーザー名・ID・連携日時・アバター、「連携解除」（`window.confirm` 付き）。
+- 未連携なら「Discord と連携する」（`/discord-auth/login?mode=link` へ遷移）。
+- Discord 認証が無効／`.env` 未設定のときは理由を表示して連携ボタンを隠します。
+
+### 6.3 管理画面のユーザーフォーム（Discord ID 欄）
+
+- `registerFields(User::class, DiscordUserIdFields::class)` により、**Admin → Users** の作成・編集フォームに「Discord ID」欄が追加されます。
+- 検証: `nullable` / `string` / `max:20` / 17〜20桁の数字 / `discord_auth_links.discord_id` のユニーク（編集時は自ユーザーを除外）。エラーメッセージは日本語。
+- 保存: 入力 → `discord_auth_links` を `updateOrCreate`（ユーザー名・アバターは未取得のため null）。空欄 → 連携解除。管理者が登録した ID でもコールバックでそのままログインできます。
+
+### 6.4 ログイン画面の「Discord でログイン」
+
+- `slots.register('auth.login.form.after', …)` でフォーム下部（ログインボタンの直後）に描画。
+- Panel v2.0.0 はゲストページに `ui.views` / `ui.screens` を渡しないため、スロットが描画されないケースに備えて `src/client/login/guest-login-button.js` が `/auth/login` のパスワード入力フォームを検出して同じボタンを DOM 注入します。
+  - マーカー属性 `data-discord-auth-login-button` をスロット（`slot`）とフォールバック（`guest`）で共有し、**スロットが描画済みなら注入しない／後からスロットが描画されたらフォールバックを削除**します（常に最大 1 個）。
+  - `MutationObserver` と `popstate` でページ遷移を監視し、`/auth/login` を離れるとボタンを除去。`installGuestLoginButton()` の戻り値／`uninstallGuestLoginButton()` で監視解除とボタン削除を行えます。
+  - `login_trigger = auto` のときは、条件（ログインページ・未ログイン・`?local=1` なし・30 秒クールダウン外）を満たす場合のみ `/discord-auth/login` へ 1 回移動します。
+
+---
+
+## 7. 認証・連携フロー
+
+### 7.1 ログイン（ゲストが `/discord-auth/login` → `/discord-auth/callback`）
+
+1. `state = bin2hex(random_bytes(32))`（256-bit）を生成し、セッションに `state` / `mode` / `redirect_uri` / `redirect`（検証済みの内部パスのみ）/ 有効期限（10 分）を保存。
+2. Discord の認可 URL へ外部リダイレクト（スコープ `identify email`、Guild 制限時は `guilds` 追加）。
+3. コールバックでセッションの OAuth 情報を**取り出して即破棄**（1 回限り）。`hash_equals` で `state` を厳密比較。`error`・`code` 欠落・期限切れ・不一致は案内ページを表示。
+4. `code` をトークンに交換（`client_secret` はサーバー間通信のみ・ログ出力なし）し、`/users/@me` を取得。Guild 制限がある場合は `/users/@me/guilds` と照合。
+5. 分岐:
+   - **`discord_id` が既に連携済み**（管理者が事前登録した ID を含む）→ `CompletesLogins::complete($user)`。2FA 無効ならそのままセッション確立（`session()` 再生成＋ログイン＋`auth:success` アクティビティ記録）、2FA 有効なら `/discord-auth/checkpoint` へ。
+   - **未連携 & `allow_registration` ON & メール確認済み（設定依存）& メール重複なし** → `CreatesUsers` 契約（Panel 本体のユーザー作成処理）で一般ユーザーを作成し、同一トランザクションで連携行を作成 → `complete($user)` でログイン。メールアドレス・ユーザー名・Discord ID の衝突や検証失敗時は連携フローへフォールバック。
+   - **それ以外**（新規登録 OFF、メール衝突、未確認メール、メール無し、登録失敗）→ セッションに **pending 情報（`discord_id` / `discord_username` / `discord_email` / `discord_avatar` と理由のみ。アクセストークンは保存しない）を 10 分間**置き、`/discord-auth/link` へ。
+
+### 7.2 未連携時の連携画面（`/discord-auth/link`）
+
+1. 「この Discord アカウント（ユーザー名・ID）はまだ Pterodactyl アカウントに連携されていません」と理由（登録無効／メール衝突／未確認メール等）を表示。
+2. Pterodactyl のユーザー名またはメール＋パスワードを検証（`Hash::check`、失敗時はユーザー有無で応答を変えない汎用メッセージ、レート制限 10/分）。
+3. 2FA 有効アカウント: `CompletesLogins::complete($user)` でチェックポイント発行 → `/discord-auth/checkpoint` → Panel 本体の `/auth/login/checkpoint` で認証完了 → `/discord-auth/link/finish` で連携確定。
+4. 2FA 無効アカウント: 連携行を保存 → pending 破棄 → `CompletesLogins::establish($user)`（セッション再生成・ログイン・活動記録）→ `/` へ。
+5. キャンセル: `POST /discord-auth/link/cancel` で pending 破棄 → `/auth/login`。
+6. 既に別ユーザーに連携済みの Discord ID だった場合は案内ページ（連携は上書きしません）。
+
+### 7.3 ログイン中の連携（`/account/discord` → `/discord-auth/login?mode=link`）
+
+- ログイン中のユーザーは常に「連携モード」になり、`user_id` をセッションに控えてコールバック時に同一ユーザーであることを確認。
+- 別ユーザーと重複しない場合のみ現在ユーザーの連携を作成・更新（既存の別 Discord ID は置き換え）し、`/account/discord?linked=1` へ。
+
+### 7.4 2FA チェックポイント（`/discord-auth/checkpoint`）
+
+- 表示時に `CompletesLogins::pendingCheckpoint()` を確認し、確認トークンと遷移先（`login` なら元のリダイレクト先または `/`、`link` なら `/discord-auth/link/finish`）をページに埋め込みます。
+- コードは Panel 本体の `POST /auth/login/checkpoint` に JSON で送信（`X-CSRF-TOKEN` ヘッダー）。TOTP 検証・リカバリコード消費・リプレイ防止・活動記録は Panel 本体の処理がそのまま使われます。
+
+---
+
+## 8. セキュリティ
+
+- **シークレット**: `DISCORD_CLIENT_SECRET` はサーバー（`.env`）のみ。DB に保存せず、API は設定有無の boolean だけを返し、ログ・例外メッセージ・フロントエンドに値を出しません。Discord のアクセストークンも保存・ログ出力しません（コールバック処理中のメモリのみ）。
+- **OAuth state**: 256-bit ランダム、セッション紐付け、10 分有効、コールバックで即破棄、`hash_equals` 比較。
+- **セッション固定対策**: ログイン完了は Panel の `CompletesLogins`（`establish()` がセッションを再生成）を使用。
+- **CSRF**: すべての POST は `web` ミドルウェアの CSRF 保護。フォームは `@csrf`、fetch/axios は `X-CSRF-TOKEN` ヘッダー（`meta[name="csrf-token"]`）を送信。
+- **オープンリダイレクト防止**: `redirect` は `SafeRedirect::local()` が同一サイトの絶対パスのみ許可（`//`・スキーム・バックスラッシュ・制御文字・エンコードされた `\` 等を拒否、`/discord-auth/*` と `/auth/logout` も拒否）。外部リダイレクトは Discord の固定 URL のみ。
+- **レート制限**: `/login`・`/callback` 30/分、`POST /link` 10/分（加えて SDK の `throttle:extensions.root` 120/分）。
+- **権限**: 管理 API は管理者 API スタック（root 管理者のみ、403）＋コントローラ内でも `root_admin` を再確認。連携解除（管理者）はセッション認証必須。`/unlink`・`/link/finish` は `auth` + `auth.session` + `RequireTwoFactorAuthentication`。
+- **2FA**: 2FA 有効ユーザーは Discord ログイン・連携のどちらでも必ず Panel 標準の 2FA チェックポイントを通過してからログイン／連携されます。Panel が 2FA を必須にしている設定（`pterodactyl.auth.2fa_required`）もルートミドルウェアで尊重。
+- **新規登録**: `root_admin = false` 固定。管理者が ON にした場合とメール確認済み（既定）の場合のみ。既存メールアドレスとは衝突させません。
+- **ユーザー列挙対策**: 連携フォームの認証失敗は「ユーザー名・メールアドレスまたはパスワードが正しくありません」の単一メッセージ。ユーザー不在時も `Hash::make` で時間差を緩和。
+
+---
+
+## 9. 既知の制約・注意点
+
+- **実画面での動作確認は未実施**: このリポジトリは Panel 実行環境なしで実装・静的検証（TS 型チェック／vite build／node 単体テスト／PHP 構文チェック／PHP 純粋関数テスト）を行っています。実際の Panel v2.0.0 上での OAuth ラウンドトリップ、Blade 表示、`p:extension:doctor` / `p:extension:pack` は環境側で確認してください。
+- **2FA の扱い**: 2FA 有効ユーザーは `/discord-auth/checkpoint` でコード入力が必要です（TOTP・リカバリコード対応）。WebAuthn／パスキーなどの Panel 追加要素は Panel 本体の実装に依存します。
+- **Guild 制限**: `/users/@me/guilds` は Discord の一般ユーザー上限（200 サーバー）を 1 ページで取得します。Discord 側で `guilds` スコープの同意が必要です。`allowed_guild_ids` は最大 10 件です。
+- **Discord アカウント**: `email` スコープでメールアドレスが返らないアカウント（電話番号のみ等）は自動登録できず、連携フローになります。Discord の `global_name` を `name_first`、`Discord` を `name_last` として登録します。自動作成時のユーザー名は Discord ユーザー名から生成した 3〜24 文字（`[a-z0-9._-]`、先頭末尾は英数字）です。
+- **メール送信**: 自動作成時は Panel 本体の `CreatesUsers` 契約を通すため、Panel 標準のアカウント作成通知メール（設定用リンク付き）がキュー経由で送られます。
+- **管理者が登録した Discord ID**: 表示名は空欄（`discord_username` は null）。ログインは可能で、連携画面からの再連携や解除も可能です。
+- **アバター画像**: フロントは Discord CDN（`cdn.discordapp.com`）の画像 URL を表示します。閉じたネットワークでは表示されない場合があります。
+- **拡張の削除**: アンインストールしても `discord_auth_links` テーブルは残ります（必要に応じて手動で削除してください）。
+- **設定変更の反映**: フロントエンド構成（ゲスト含む）は次のフルページロードから反映されます。
+
+---
+
+## 10. 検証コマンドと結果
+
+| 検証 | コマンド | 結果 |
+| --- | --- | --- |
+| フロント単体テスト | `npm test`（Node 22.20.0） | 12 tests / 全通過 |
+| TypeScript 型チェック | `npm run typecheck` | エラーなし |
+| ビルド | `npm run build`（`@pterodactyl/sdk/vite`、vite 6.4.6） | `dist/client.js` と画面チャンクを生成 |
+| PHP 純粋関数テスト | `php tests/php/run.php` | 70 checks / 全通過 |
+| PHP 構文チェック | `php -l`（全 `.php`、PHP 8.4.8） | すべて構文エラーなし（Blade テンプレートは対象外） |
+
+---
+
+## 11. ライセンス
+
+MIT（[LICENSE](LICENSE)）

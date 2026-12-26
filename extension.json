@@ -1,0 +1,49 @@
+{
+    "$schema": "https://raw.githubusercontent.com/pterodactyl/panel/v2.0.0/packages/sdk/manifest.schema.json",
+    "id": "discord-auth",
+    "name": "Discord Auth",
+    "version": "1.0.0",
+    "description": "Discord OAuth2 login, account linking and an administrator settings page for Pterodactyl Panel v2.",
+    "author": "yuushi-labs",
+    "icon": "message-circle",
+    "provider": "YuushiLabs\\DiscordAuth\\DiscordAuthServiceProvider",
+    "autoload": {
+        "YuushiLabs\\DiscordAuth\\": "src/"
+    },
+    "requires": {
+        "panel": "^2.0.0",
+        "sdk": ">=2.0.0 <3.0",
+        "php": "^8.3"
+    },
+    "routes": {
+        "root": [
+            "discord-auth"
+        ]
+    },
+    "ui": {
+        "entry": "dist/client.js",
+        "mode": "native",
+        "screens": [
+            {
+                "id": "admin-discord",
+                "area": "admin",
+                "path": "settings/discord",
+                "nav": {
+                    "label": "Discord 認証",
+                    "icon": "message-circle",
+                    "order": 90
+                }
+            },
+            {
+                "id": "account-discord",
+                "area": "account",
+                "path": "discord",
+                "nav": {
+                    "label": "Discord 連携",
+                    "icon": "link",
+                    "order": 50
+                }
+            }
+        ]
+    }
+}
