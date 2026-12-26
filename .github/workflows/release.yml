@@ -132,7 +132,7 @@ jobs:
           php artisan p:extension:install pterodactyl-discord-auth.pteroext --enable
           \`\`\`
 
-          3. Panel の \`.env\` に \`DISCORD_CLIENT_ID\` と \`DISCORD_CLIENT_SECRET\` を追記し（必要なら \`DISCORD_REDIRECT_URI\`）、管理者ページ **/panel/settings/discord** で Discord 認証を有効にします。Discord Developer Portal の Redirects には、その管理ページに表示される Redirect URI を登録してください。
+          3. Panel の \`.env\` に \`DISCORD_CLIENT_ID\` と \`DISCORD_CLIENT_SECRET\` を追記し（必要なら \`DISCORD_REDIRECT_URI\`）、管理者ページ **/panel/discord-auth** で Discord 認証を有効にします。Discord Developer Portal の Redirects には、その管理ページに表示される Redirect URI を登録してください。
 
           ### 更新
 
