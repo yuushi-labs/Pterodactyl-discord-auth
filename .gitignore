@@ -5,3 +5,7 @@ dist/
 !.env.example
 *.tsbuildinfo
 .phpunit.result.cache
+.panel/
+release/
+release-assets/
+*.pteroext

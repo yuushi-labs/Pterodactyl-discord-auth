@@ -32,6 +32,8 @@ Pterodactyl-discord-auth/
 ├── extension.json                  拡張マニフェスト（provider / autoload / routes.root / ui.screens）
 ├── composer.json                   PSR-4 と autoloader-suffix
 ├── package.json / tsconfig.json / vite.config.mjs
+├── .github/workflows/release.yml   v* タグ／手動実行で検証→ビルド→.pteroext 生成→GitHub Release 公開
+├── scripts/pack-pteroext.mjs       php artisan p:extension:pack と同仕様の .pteroext（ZIP）生成スクリプト
 ├── .env.example                    Panel の .env に追記するキーの見本
 ├── database/migrations/
 │   └── 2026_12_26_000001_create_discord_auth_links_table.php   discord_auth_links テーブル
@@ -112,7 +114,69 @@ DISCORD_CLIENT_SECRET=ここにClient Secret
 
 > 拡張はプロセスの環境変数（`$_ENV` / `$_SERVER` / `getenv`）を読み、Panel が設定キャッシュを使っていて `.env` が読み込まれない場合は `.env` ファイルを読み取り専用で解析して同じキーを探します。それでも反映されない場合は `php artisan config:clear`（または設定キャッシュの再生成）を行ってください。
 
-### 3.3 ビルドとインストール
+### 3.3 リリース版（.pteroext）からのインストール
+
+配布アーカイブは GitHub Releases に添付されています。
+
+- リリース一覧: <https://github.com/yuushi-labs/Pterodactyl-discord-auth/releases>
+- 最新リリースの固定 URL: `https://github.com/yuushi-labs/Pterodactyl-discord-auth/releases/latest/download/pterodactyl-discord-auth.pteroext`
+
+| 添付ファイル | 用途 |
+| --- | --- |
+| `pterodactyl-discord-auth-vX.Y.Z.pteroext` | バージョン固定の拡張パッケージ（このファイルを保存する） |
+| `pterodactyl-discord-auth.pteroext` | 同じ中身の固定ファイル名版（常に最新リリースを指す URL で取得できる） |
+| `SHA256SUMS.txt` | 上記 2 ファイルの SHA-256 チェックサム |
+
+1. Releases ページから `pterodactyl-discord-auth-vX.Y.Z.pteroext` と `SHA256SUMS.txt` を同じフォルダにダウンロードし、チェックサムを確認します（同じ内容なので `OK` が 2 行出れば一致）。
+
+   ```sh
+   cd ~/Downloads
+   sha256sum -c SHA256SUMS.txt
+   ```
+
+2. Panel の管理画面 **Admin → Extensions** から `.pteroext` をアップロードしてインストール・有効化するか、Panel のディレクトリで CLI を実行します。
+
+   ```sh
+   php artisan p:extension:install /path/to/pterodactyl-discord-auth-v1.0.0.pteroext --enable
+   ```
+
+3. Panel の `.env` に Discord の認証情報を追記し（3.2）、管理者ページ `/panel/settings/discord` で「Discord 認証」を有効にします（5章・6.1）。
+
+有効化時に `database/migrations` のマイグレーションが自動実行され、`discord_auth_links` テーブルが作成されます。
+
+アーカイブは `php artisan p:extension:pack` と同じ構成（ルート直下に `extension.json` と `composer.json`、`routes/` `database/` `resources/` `dist/` `src/` を収録、`.map`・テスト・隠しファイルは除外）の ZIP です。
+
+### 3.4 更新
+
+1. 新しいバージョンの `pterodactyl-discord-auth-vX.Y.Z.pteroext` を Releases からダウンロードし、必要なら 3.3 と同じくチェックサムを確認します。
+2. `--replace` を付けて入れ替えます（**Admin → Extensions** から同じ ID の拡張を再インストールして置き換えることもできます）。有効な拡張は `--replace` だけで有効なまま移行も実行されます。無効にしていた拡張を入れ替えて有効にする場合は `--enable` を付けます。
+
+   ```sh
+   php artisan p:extension:install /path/to/pterodactyl-discord-auth-v1.1.0.pteroext --replace --enable
+   ```
+
+3. ブラウザをフルリロードすると新しいフロントエンドが読み込まれます。`.env`・拡張設定（`extension_settings`）・連携データ（`discord_auth_links`）はそのまま引き継がれます。
+
+### 3.5 アンインストール
+
+```sh
+# 止めるだけならこれ（拡張設定・連携データは残ります）
+php artisan p:extension:disable discord-auth
+
+# ファイル・公開アセット・インストール記録を削除
+php artisan p:extension:remove discord-auth
+```
+
+管理画面の **Admin → Extensions** からも無効化・削除できます。Panel 標準の削除はデータを残す仕様で、`discord_auth_links` テーブルと拡張設定（`extension_settings` の `extension = 'discord-auth'` の行）はそのまま残ります。完全に消したい場合はデータベースで次を実行してください。
+
+```sql
+DROP TABLE discord_auth_links;
+DELETE FROM extension_settings WHERE extension = 'discord-auth';
+```
+
+Panel の `.env` から `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `DISCORD_REDIRECT_URI` を削除し、必要なら Discord Developer Portal 側のアプリも整理してください。
+
+### 3.6 自分でビルド・パッケージする場合
 
 ```sh
 # 依存の取得（SDK 2.0.0。Panel チェックアウトの SDK をローカルで使う場合も package.json は改変しないこと）
@@ -123,24 +187,20 @@ npm run check
 
 # 任意: PHP の純粋関数チェック
 php tests/php/run.php
+
+# 配布アーカイブ（release/ に pterodactyl-discord-auth.pteroext と pterodactyl-discord-auth-v1.0.0.pteroext）
+npm run pack
 ```
 
-Panel v2 の実行環境に合わせて配布アーカイブを作ります。
+Panel v2 の `p:extension:pack` でも同じ構成のアーカイブを作れます（既定の出力名は `discord-auth-1.0.0.pteroext`）。
 
 ```sh
 php artisan p:extension:doctor /path/to/Pterodactyl-discord-auth
 php artisan p:extension:pack   /path/to/Pterodactyl-discord-auth
 ```
 
-作成した `.pteroext` を **Admin → Extensions** からインストール・有効化するか、CLI で:
-
-```sh
-php artisan p:extension:install /path/to/discord-auth.pteroext --enable
-```
-
-有効化時に `database/migrations` のマイグレーションが自動実行され、`discord_auth_links` テーブルが作成されます。フロントエンドの変更（設定変更・更新）は **次のフルページロード** から反映されます。
-
 > ローカル開発で Panel チェックアウト内の `packages/sdk` を参照する場合は `npm install --save-dev /path/to/panel/packages/sdk` のように一時的に入れ、`package.json` / lockfile に `file:` パスを**残さない**ようにしてください。`tsconfig.json` の `preserveSymlinks: true` はそのまま維持してください。
+> `.github/workflows/release.yml` は `v*` タグ push（または手動実行）で、Panel `v2.0.0` の `packages/sdk` を一時チェックアウトして `npm test` → `npm run typecheck` → `npm run build` → `npm run pack` 相当を実行し、`pterodactyl-discord-auth.pteroext`・`pterodactyl-discord-auth-vX.Y.Z.pteroext`・`SHA256SUMS.txt` を GitHub Release に添付します。`extension.json` と `package.json` の `version`、タグ名がすべて一致しない場合は失敗します。
 
 ---
 
@@ -289,7 +349,26 @@ php artisan p:extension:install /path/to/discord-auth.pteroext --enable
 
 ---
 
-## 10. 検証コマンドと結果
+## 10. トラブルシュート
+
+| 症状 | 確認・対処 |
+| --- | --- |
+| ログイン画面に「Discord でログイン」ボタンが出ない | 拡張が有効か（`php artisan p:extension:list`）、管理者ページ `/panel/settings/discord` の `enabled` が ON か、`login_trigger` の値、設定変更後はブラウザをフルリロードしたか。 |
+| Discord 側で `invalid_redirect_uri` / Redirect URI の不一致と出る | Discord Developer Portal の **OAuth2 → Redirects** に、管理者ページに表示される Redirect URI を **完全一致**（スキーム・ホスト・パス・末尾スラッシュまで）で登録しているか。`DISCORD_REDIRECT_URI` を設定している場合はその値が使われます。リバースプロキシ配下なら Panel の `APP_URL` が外部 URL になっているか確認し、変更後は `php artisan config:clear`。 |
+| 「state が一致しない／期限切れ」と出る | `state` は 256-bit・**10 分有効・1 回限り**です。ログイン画面を開き直した、コールバックを 2 回開いた、10 分を超えた場合は `/auth/login` からやり直してください。セッション Cookie が保存されること（`http`/`https` 混在やホスト名違いでないこと）も確認します。 |
+| `.env` に書いたのに管理画面で「未設定」になる | キー名の綴り（`DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET`）、`php artisan config:clear` または設定キャッシュの再生成、Panel の実行ユーザーが `.env` を読めるかを確認します。拡張はプロセスの環境変数に無い場合 `.env` を読み取り専用で解析します。 |
+| 2FA 有効アカウントで毎回コードを求められる | 仕様です。2FA を有効にしたユーザーは Discord ログイン・連携のどちらでも Panel 標準の `/discord-auth/checkpoint`（TOTP・リカバリコード）を通過します。 |
+| `/discord-auth/link` で「連携するアカウントがありません」系の案内になる | 未連携情報（pending）の有効期限は 10 分です。期限切れ・キャンセル後は `/auth/login` からもう一度「Discord でログイン」を押してください。 |
+| 新規ユーザーが自動作成されず連携画面に回る | `allow_registration` が ON か、`require_verified_email` が ON なら Discord のメールが確認済みか、Discord アカウントのメールが取得できるか（`email` スコープ・メール未登録でないか）、既存 Pterodactyl ユーザーとメールが重複していないかを確認します。 |
+| 「許可する Discord サーバー」を設定したらログインできない | アカウントが設定した Guild ID（17〜20 桁・最大 10 件）のいずれかに参加しているか確認します。`guilds` スコープ同意画面が出るのは正常です。 |
+| ログインしたのに「Pterodactyl アカウントに連携されていません」と出る／連携を頼まれる | その Discord ID がまだ `discord_auth_links` に無い状態です。連携画面で既存の Pterodactyl ユーザー名（またはメール）＋パスワードで紐づけるか、管理者が **Admin → Users** のユーザー編集にある「Discord ID」欄に登録します。 |
+| 管理画面 `/panel/settings/discord` が 403 になる | この画面は root 管理者専用です（API でも `root_admin` を再確認しています）。 |
+| 設定や更新が画面に反映されない | フロントエンド構成は **次のフルページロード** から反映されます。更新後はブラウザをスーパーリロードしてください。 |
+| アバター画像が表示されない | Discord CDN（`cdn.discordapp.com`）から取得できない閉じたネットワークでは表示されません。 |
+
+---
+
+## 11. 検証コマンドと結果
 
 | 検証 | コマンド | 結果 |
 | --- | --- | --- |
@@ -301,6 +380,6 @@ php artisan p:extension:install /path/to/discord-auth.pteroext --enable
 
 ---
 
-## 11. ライセンス
+## 12. ライセンス
 
 MIT（[LICENSE](LICENSE)）
