@@ -397,4 +397,12 @@ php artisan p:extension:pack   /path/to/Pterodactyl-discord-auth
 
 ## 12. ライセンス
 
-MIT（[LICENSE](LICENSE)）
+[LICENSE](LICENSE) の **カスタム非商用ライセンス（yuushi-labs Non-Commercial License 1.0）** です（MIT ではありません）。英語正文と日本語参考訳を収録しており、相違がある場合は英語正文が優先されます。
+
+- **許可**: 個人・非商用目的での利用・閲覧・複製・学習・改変。著作権表示・作者名 `yuushi-labs`・本ライセンス表示を複製物にも保持し、改変した場合は改変した旨を明示することが条件です。
+- **禁止**（著作権者の事前の書面による許可なし）:
+  1. 商用利用（販売・収益化・有料サービス／有料ホスティング等への組み込みを含む）
+  2. 売買・取引・有償での譲渡／再配布
+  3. 自作発言（著作権表示・作者名 `yuushi-labs` の削除／改変、自身が作成したと偽る行為）
+- **無保証・免責**: 本ソフトウェアは「現状のまま（AS IS）」提供され、明示・黙示を問わずいかなる保証もありません。
+- マニフェスト上の表記: `package.json` の `license` は `SEE LICENSE IN LICENSE`、`composer.json` の `license` は Composer の慣例に従い `proprietary`（カスタムライセンスには SPDX 識別子がないため）。実体は常に `LICENSE` です。
