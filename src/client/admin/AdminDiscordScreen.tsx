@@ -56,7 +56,7 @@ function EnvBadge({ configured }: { configured: boolean }) {
 }
 
 /**
- * /panel/settings/discord — root-admin settings page for the Discord Auth extension.
+ * /panel/discord-auth — root-admin settings page for the Discord Auth extension.
  */
 export default function AdminDiscordScreen(_props: ScreenComponentProps) {
     const [overview, setOverview] = useState<AdminOverview | null>(null);

@@ -18,7 +18,7 @@ Discord アカウントでのログイン、既存 Pterodactyl アカウント�
 | 新規アカウント自動作成 | コールバック内 | 管理者が許可した場合のみ。**常に一般ユーザー（`root_admin = false`）**、Discord のメール確認済み（`verified`）を既定で必須。 |
 | 二要素認証（2FA）対応 | `/discord-auth/checkpoint` | 2FA 有効アカウントは Panel 標準の `CompletesLogins` でチェックポイントを発行し、Panel 本体の `POST /auth/login/checkpoint`（TOTP／リカバリコード）で完了。 |
 | 連携解除（本人） | `POST /discord-auth/unlink` ／ `/account/discord` | ログイン中のユーザーが自分の連携を解除（CSRF・要ログイン・確認ダイアログあり）。 |
-| 管理者設定ページ | `/panel/settings/discord` | `.env` の設定有無（boolean のみ）、Redirect URI のコピー、ON/OFF・新規登録許可・許可 Guild ID・ログイントリガー、連携済みユーザー一覧と解除。 |
+| 管理者設定ページ | `/panel/discord-auth` | `.env` の設定有無（boolean のみ）、Redirect URI のコピー、ON/OFF・新規登録許可・許可 Guild ID・ログイントリガー、連携済みユーザー一覧と解除。 |
 | ユーザー連携ページ | `/account/discord` | 自分の連携状態（Discord ユーザー名・ID・連携日時）、「Discord と連携する」「連携解除」。 |
 | 管理者による Discord ID 登録 | 管理画面 → Users → ユーザー編集 | `forms.extend('admin.user', …)` で「Discord ID」欄を追加。17〜20桁 Snowflake・ユニーク検証。登録した ID ですぐ Discord ログイン可能。 |
 | ログイン画面のボタン | `/auth/login` | スロット `auth.login.form.after` に「Discord でログイン」を描画。ゲストページでも確実に 1 つだけ表示されるよう、スロット未描画時の DOM フォールバック注入（多重挿入防止・クリーンアップ付き）を併用。 |
@@ -76,7 +76,7 @@ Pterodactyl-discord-auth/
 │   ├── login/guest-login-button.js          ゲストページ用フォールバック DOM 注入
 │   ├── fields/DiscordUserIdField.tsx        管理画面のユーザーフォーム拡張
 │   ├── account/AccountDiscordScreen.tsx     /account/discord
-│   └── admin/AdminDiscordScreen.tsx         /panel/settings/discord
+│   └── admin/AdminDiscordScreen.tsx         /panel/discord-auth
 └── test/, tests/php/                        フロント（node --test）／PHP 純粋関数チェック
 ```
 
@@ -90,7 +90,7 @@ Pterodactyl-discord-auth/
 2. **OAuth2** ページで Client ID と Client Secret を確認します（Client Secret は再表示できないので安全に保管）。
 3. **OAuth2 → Redirects** に、下記の Redirect URI を **完全一致**で追加します。
    - 既定: `https://<パネルのドメイン>/discord-auth/callback`
-   - 正確な値は、インストール後の管理者ページ `/panel/settings/discord`（後述）に表示される Redirect URI をコピーできます。
+   - 正確な値は、インストール後の管理者ページ `/panel/discord-auth`（後述）に表示される Redirect URI をコピーできます。
 4. 要求するスコープは拡張側で指定するため、Portal 側でのスコープ設定は不要です。
    - 通常: `identify` `email`
    - 「許可する Discord サーバー」を 1 つ以上設定した場合: `guilds` も要求
@@ -137,10 +137,10 @@ DISCORD_CLIENT_SECRET=ここにClient Secret
 2. Panel の管理画面 **Admin → Extensions** から `.pteroext` をアップロードしてインストール・有効化するか、Panel のディレクトリで CLI を実行します。
 
    ```sh
-   php artisan p:extension:install /path/to/pterodactyl-discord-auth-v1.0.0.pteroext --enable
+   php artisan p:extension:install /path/to/pterodactyl-discord-auth-v1.0.1.pteroext --enable
    ```
 
-3. Panel の `.env` に Discord の認証情報を追記し（3.2）、管理者ページ `/panel/settings/discord` で「Discord 認証」を有効にします（5章・6.1）。
+3. Panel の `.env` に Discord の認証情報を追記し（3.2）、管理者ページ `/panel/discord-auth` で「Discord 認証」を有効にします（5章・6.1）。
 
 有効化時に `database/migrations` のマイグレーションが自動実行され、`discord_auth_links` テーブルが作成されます。
 
@@ -188,12 +188,12 @@ npm run check
 # 任意: PHP の純粋関数チェック
 php tests/php/run.php
 
-# 配布アーカイブ（release/ に discord-auth.pteroext と discord-auth-v1.0.0.pteroext。公開リリースでは
-# pterodactyl-discord-auth.pteroext / pterodactyl-discord-auth-v1.0.0.pteroext に改名して添付）
+# 配布アーカイブ（release/ に discord-auth.pteroext と discord-auth-v1.0.1.pteroext。公開リリースでは
+# pterodactyl-discord-auth.pteroext / pterodactyl-discord-auth-v1.0.1.pteroext に改名して添付）
 npm run pack
 ```
 
-Panel v2 の `p:extension:pack` でも同じ構成のアーカイブを作れます（既定の出力名は `discord-auth-1.0.0.pteroext`）。
+Panel v2 の `p:extension:pack` でも同じ構成のアーカイブを作れます（既定の出力名は `discord-auth-1.0.1.pteroext`）。
 
 ```sh
 php artisan p:extension:doctor /path/to/Pterodactyl-discord-auth
@@ -240,7 +240,7 @@ php artisan p:extension:pack   /path/to/Pterodactyl-discord-auth
 
 ## 5. 設定項目（`extension_settings`）
 
-拡張の設定は Panel の `extension_settings` テーブル（SDK の `registerSettings`）に保存されます。管理者ページ `/panel/settings/discord` と、Panel 標準の **Admin → Extensions** の拡張設定フォームの両方から変更できます。
+拡張の設定は Panel の `extension_settings` テーブル（SDK の `registerSettings`）に保存されます。管理者ページ `/panel/discord-auth` と、Panel 標準の **Admin → Extensions** の拡張設定フォームの両方から変更できます。
 
 | キー | 型 | 既定 | 公開先 | 説明 |
 | --- | --- | --- | --- | --- |
@@ -257,7 +257,9 @@ php artisan p:extension:pack   /path/to/Pterodactyl-discord-auth
 
 ## 6. 画面
 
-### 6.1 管理者ページ `/panel/settings/discord`
+### 6.1 管理者ページ `/panel/discord-auth`
+
+> **v1.0.1 での変更**: 管理者画面のパスを `/panel/settings/discord` から `/panel/discord-auth` に変更しました。Panel v2.0.0 のコア管理画面が先頭セグメント `settings` を使っているため、旧パスは `screen "settings/discord" collides with core in admin` で読み込みに失敗していました。v1.0.0 から更新する場合は `--replace` で入れ替えたあとブラウザをフルリロードしてください（旧 URL のブックマークは新しい URL に置き換えてください）。
 
 - **環境変数の状態**: `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` が設定済みかどうか（設定済み／未設定の Badge のみ。値は返しません）、`DISCORD_REDIRECT_URI` 上書きの有無。
 - **Redirect URI**: コピー可能な形で表示（Discord Developer Portal に登録する値）。
@@ -354,7 +356,7 @@ php artisan p:extension:pack   /path/to/Pterodactyl-discord-auth
 
 | 症状 | 確認・対処 |
 | --- | --- |
-| ログイン画面に「Discord でログイン」ボタンが出ない | 拡張が有効か（`php artisan p:extension:list`）、管理者ページ `/panel/settings/discord` の `enabled` が ON か、`login_trigger` の値、設定変更後はブラウザをフルリロードしたか。 |
+| ログイン画面に「Discord でログイン」ボタンが出ない | 拡張が有効か（`php artisan p:extension:list`）、管理者ページ `/panel/discord-auth` の `enabled` が ON か、`login_trigger` の値、設定変更後はブラウザをフルリロードしたか。 |
 | Discord 側で `invalid_redirect_uri` / Redirect URI の不一致と出る | Discord Developer Portal の **OAuth2 → Redirects** に、管理者ページに表示される Redirect URI を **完全一致**（スキーム・ホスト・パス・末尾スラッシュまで）で登録しているか。`DISCORD_REDIRECT_URI` を設定している場合はその値が使われます。リバースプロキシ配下なら Panel の `APP_URL` が外部 URL になっているか確認し、変更後は `php artisan config:clear`。 |
 | 「state が一致しない／期限切れ」と出る | `state` は 256-bit・**10 分有効・1 回限り**です。ログイン画面を開き直した、コールバックを 2 回開いた、10 分を超えた場合は `/auth/login` からやり直してください。セッション Cookie が保存されること（`http`/`https` 混在やホスト名違いでないこと）も確認します。 |
 | `.env` に書いたのに管理画面で「未設定」になる | キー名の綴り（`DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET`）、`php artisan config:clear` または設定キャッシュの再生成、Panel の実行ユーザーが `.env` を読めるかを確認します。拡張はプロセスの環境変数に無い場合 `.env` を読み取り専用で解析します。 |
@@ -363,7 +365,7 @@ php artisan p:extension:pack   /path/to/Pterodactyl-discord-auth
 | 新規ユーザーが自動作成されず連携画面に回る | `allow_registration` が ON か、`require_verified_email` が ON なら Discord のメールが確認済みか、Discord アカウントのメールが取得できるか（`email` スコープ・メール未登録でないか）、既存 Pterodactyl ユーザーとメールが重複していないかを確認します。 |
 | 「許可する Discord サーバー」を設定したらログインできない | アカウントが設定した Guild ID（17〜20 桁・最大 10 件）のいずれかに参加しているか確認します。`guilds` スコープ同意画面が出るのは正常です。 |
 | ログインしたのに「Pterodactyl アカウントに連携されていません」と出る／連携を頼まれる | その Discord ID がまだ `discord_auth_links` に無い状態です。連携画面で既存の Pterodactyl ユーザー名（またはメール）＋パスワードで紐づけるか、管理者が **Admin → Users** のユーザー編集にある「Discord ID」欄に登録します。 |
-| 管理画面 `/panel/settings/discord` が 403 になる | この画面は root 管理者専用です（API でも `root_admin` を再確認しています）。 |
+| 管理画面 `/panel/discord-auth` が 403 になる | この画面は root 管理者専用です（API でも `root_admin` を再確認しています）。 |
 | 設定や更新が画面に反映されない | フロントエンド構成は **次のフルページロード** から反映されます。更新後はブラウザをスーパーリロードしてください。 |
 | アバター画像が表示されない | Discord CDN（`cdn.discordapp.com`）から取得できない閉じたネットワークでは表示されません。 |
 
@@ -373,7 +375,7 @@ php artisan p:extension:pack   /path/to/Pterodactyl-discord-auth
 
 | 検証 | コマンド | 結果 |
 | --- | --- | --- |
-| フロント単体テスト | `npm test`（Node 22.20.0） | 12 tests / 全通過 |
+| フロント単体テスト | `npm test`（Node 22.20.0） | 15 tests / 全通過 |
 | TypeScript 型チェック | `npm run typecheck` | エラーなし |
 | ビルド | `npm run build`（`@pterodactyl/sdk/vite`、vite 6.4.6） | `dist/client.js` と画面チャンクを生成 |
 | PHP 純粋関数テスト | `php tests/php/run.php` | 70 checks / 全通過 |

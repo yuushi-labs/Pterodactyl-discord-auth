@@ -12,7 +12,7 @@ use YuushiLabs\DiscordAuth\Support\DiscordSettings;
 use YuushiLabs\DiscordAuth\Support\Snowflake;
 
 /**
- * Admin API used by the root-admin screen at /panel/settings/discord.
+ * Admin API used by the root-admin screen at /panel/discord-auth.
  *
  * Mounted under the admin API stack (root administrators only); the .env status is
  * reduced to booleans and the client secret is never returned. Settings themselves are

@@ -2,7 +2,7 @@
     "$schema": "https://raw.githubusercontent.com/pterodactyl/panel/v2.0.0/packages/sdk/manifest.schema.json",
     "id": "discord-auth",
     "name": "Discord Auth",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "Discord OAuth2 login, account linking and an administrator settings page for Pterodactyl Panel v2.",
     "author": "yuushi-labs",
     "icon": "message-circle",
@@ -27,7 +27,7 @@
             {
                 "id": "admin-discord",
                 "area": "admin",
-                "path": "settings/discord",
+                "path": "discord-auth",
                 "nav": {
                     "label": "Discord 認証",
                     "icon": "message-circle",

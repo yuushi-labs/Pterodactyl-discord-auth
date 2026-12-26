@@ -17,7 +17,7 @@ export default definePterodactylExtension({
             installGuestLoginButton(window, document, parsed);
         }
 
-        // /panel/settings/discord (admin area) and /account/discord (account area).
+        // /panel/discord-auth (admin area) and /account/discord (account area).
         screens.register('admin-discord', () => import('./admin/AdminDiscordScreen'));
         screens.register('account-discord', () => import('./account/AccountDiscordScreen'));
 
