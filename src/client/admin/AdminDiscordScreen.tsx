@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
     Alert,
     Badge,
     Button,
     Card,
     CopyOnClick,
+    Input,
     Label,
     PageContentBlock,
     PageHeading,
@@ -15,17 +16,29 @@ import {
     toast,
     httpErrorToHuman,
     type ScreenComponentProps,
+    type SelectValue,
     type TableColumn,
 } from '@pterodactyl/sdk';
 import {
     deleteAdminLink,
     fetchAdminOverview,
+    fetchAdminUsers,
+    linkAdminUser,
     saveAdminSettings,
+    unlinkAdminUser,
     type AdminLinkRow,
     type AdminOverview,
     type AdminSettings,
+    type AdminUserRow,
 } from '../api';
-import { formatDateTime, formatDiscordId, formatGuildIds, parseGuildIds } from '../format.js';
+import {
+    formatDateTime,
+    formatDiscordId,
+    formatGuildIds,
+    formatUserLabel,
+    parseDiscordIdInput,
+    parseGuildIds,
+} from '../format.js';
 
 interface FormState {
     enabled: boolean;
@@ -66,6 +79,20 @@ export default function AdminDiscordScreen(_props: ScreenComponentProps) {
     const [saving, setSaving] = useState(false);
     const [deletingId, setDeletingId] = useState<string | null>(null);
 
+    // "ユーザー連携" card: user search, selected user and the Discord ID form.
+    const [userQuery, setUserQuery] = useState('');
+    const [userResults, setUserResults] = useState<AdminUserRow[]>([]);
+    const [userTotal, setUserTotal] = useState(0);
+    const [usersLoading, setUsersLoading] = useState(false);
+    const [usersError, setUsersError] = useState<string | null>(null);
+    const [selectedUser, setSelectedUser] = useState<AdminUserRow | null>(null);
+    const [discordIdInput, setDiscordIdInput] = useState('');
+    const [linkError, setLinkError] = useState<string | null>(null);
+    const [linking, setLinking] = useState(false);
+    const [unlinkingUser, setUnlinkingUser] = useState(false);
+    const userRequestSeq = useRef(0);
+    const knownUsers = useRef(new Map<string, AdminUserRow>());
+
     const load = useCallback(async () => {
         try {
             const next = await fetchAdminOverview();
@@ -80,6 +107,57 @@ export default function AdminDiscordScreen(_props: ScreenComponentProps) {
     useEffect(() => {
         void load();
     }, [load]);
+
+    const loadUsers = useCallback(async (search: string) => {
+        const seq = ++userRequestSeq.current;
+        setUsersLoading(true);
+        try {
+            const response = await fetchAdminUsers(search);
+            if (seq !== userRequestSeq.current) return;
+
+            response.users.forEach((user) => knownUsers.current.set(user.uuid, user));
+            setUserResults(response.users);
+            setUserTotal(response.total);
+            setUsersError(null);
+            setSelectedUser((current) => {
+                if (current === null) return null;
+                const fresh = response.users.find((user) => user.uuid === current.uuid);
+                if (fresh === undefined) return current;
+                knownUsers.current.set(fresh.uuid, fresh);
+                return fresh;
+            });
+        } catch (cause) {
+            if (seq !== userRequestSeq.current) return;
+            setUsersError(httpErrorToHuman(cause));
+        } finally {
+            if (seq === userRequestSeq.current) setUsersLoading(false);
+        }
+    }, []);
+
+    // Debounced text search driven by the Select's onSearchChange ('' reloads the first page).
+    useEffect(() => {
+        const handle = window.setTimeout(
+            () => {
+                void loadUsers(userQuery);
+            },
+            userQuery === '' ? 0 : 250,
+        );
+
+        return () => window.clearTimeout(handle);
+    }, [userQuery, loadUsers]);
+
+    const userOptions = useMemo(() => {
+        const rows = [...userResults];
+        if (selectedUser !== null && !rows.some((user) => user.uuid === selectedUser.uuid)) {
+            rows.unshift(selectedUser);
+        }
+
+        return rows.map((user) => {
+            const label = formatUserLabel(user);
+
+            return { value: user.uuid, label, textLabel: label };
+        });
+    }, [userResults, selectedUser]);
 
     const onSave = async () => {
         if (!form) return;
@@ -114,23 +192,151 @@ export default function AdminDiscordScreen(_props: ScreenComponentProps) {
         }
     };
 
-    const onDeleteLink = async (row: AdminLinkRow) => {
-        const userLabel = row.user ? `${row.user.username}（${row.user.email}）` : '不明なユーザー';
-        const discordLabel = row.discord_username ? `${row.discord_username}（${row.discord_id}）` : row.discord_id;
+    const onDeleteLink = useCallback(
+        async (row: AdminLinkRow) => {
+            const userLabel = row.user ? `${row.user.username}（${row.user.email}）` : '不明なユーザー';
+            const discordLabel = row.discord_username ? `${row.discord_username}（${row.discord_id}）` : row.discord_id;
 
-        if (!window.confirm(`${userLabel} と Discord アカウント ${discordLabel} の連携を解除しますか？`)) {
+            if (!window.confirm(`${userLabel} と Discord アカウント ${discordLabel} の連携を解除しますか？`)) {
+                return;
+            }
+
+            setDeletingId(row.discord_id);
+            try {
+                await deleteAdminLink(row.discord_id);
+                setSelectedUser((current) => {
+                    if (current === null || current.discord?.discord_id !== row.discord_id) return current;
+                    const updated: AdminUserRow = { ...current, discord: null };
+                    knownUsers.current.set(updated.uuid, updated);
+                    return updated;
+                });
+                toast.success('Discord 連携を解除しました');
+                await Promise.all([load(), loadUsers(userQuery)]);
+            } catch (cause) {
+                toast.error(httpErrorToHuman(cause));
+            } finally {
+                setDeletingId(null);
+            }
+        },
+        [load, loadUsers, userQuery],
+    );
+
+    const onPickLinkRow = useCallback((row: AdminLinkRow) => {
+        if (row.user === null) return;
+        const picked: AdminUserRow = {
+            id: row.user.id,
+            uuid: row.user.uuid,
+            username: row.user.username,
+            email: row.user.email,
+            name: '',
+            root_admin: row.user.root_admin,
+            discord: {
+                discord_id: row.discord_id,
+                discord_username: row.discord_username,
+                linked_at: row.linked_at,
+                updated_at: row.updated_at ?? null,
+            },
+        };
+        knownUsers.current.set(picked.uuid, picked);
+        setSelectedUser(picked);
+        setDiscordIdInput('');
+        setLinkError(null);
+    }, []);
+
+    const onSelectUser = (value: SelectValue) => {
+        const uuid = String(value);
+        const found = knownUsers.current.get(uuid) ?? userResults.find((user) => user.uuid === uuid) ?? null;
+        if (found === null) return;
+
+        setSelectedUser(found);
+        setDiscordIdInput('');
+        setLinkError(null);
+    };
+
+    const onLinkUser = async () => {
+        if (selectedUser === null) {
+            setLinkError('連携するユーザーを選択してください。');
             return;
         }
 
-        setDeletingId(row.discord_id);
+        setLinkError(null);
+        const parsed = parseDiscordIdInput(discordIdInput);
+        if (!parsed.valid) {
+            setLinkError(parsed.error);
+            return;
+        }
+
+        const current = selectedUser.discord;
+        if (current !== null && current.discord_id === parsed.value) {
+            toast.message('同じ Discord ID がすでに連携されています。');
+            return;
+        }
+
+        if (current !== null) {
+            const currentLabel = current.discord_username
+                ? `@${current.discord_username}（${current.discord_id}）`
+                : current.discord_id;
+            if (
+                !window.confirm(
+                    `${formatUserLabel(selectedUser)} の Discord 連携（${currentLabel}）を Discord ID ${parsed.value} に上書きしますか？ 元の Discord アカウントではログインできなくなります。`,
+                )
+            ) {
+                return;
+            }
+        }
+
+        setLinking(true);
         try {
-            await deleteAdminLink(row.discord_id);
-            toast.success('Discord 連携を解除しました');
-            await load();
+            const result = await linkAdminUser(selectedUser.uuid, parsed.value);
+            const updated: AdminUserRow = {
+                ...selectedUser,
+                discord: {
+                    discord_id: result.link.discord_id,
+                    discord_username: result.link.discord_username,
+                    linked_at: result.link.linked_at,
+                    updated_at: result.link.updated_at ?? null,
+                },
+            };
+            knownUsers.current.set(updated.uuid, updated);
+            setSelectedUser(updated);
+            setDiscordIdInput('');
+            toast.success(
+                current === null
+                    ? `${updated.username} を Discord ID ${result.link.discord_id} に連携しました。`
+                    : `${updated.username} の Discord 連携を Discord ID ${result.link.discord_id} に更新しました。`,
+            );
+            await Promise.all([load(), loadUsers(userQuery)]);
         } catch (cause) {
-            toast.error(httpErrorToHuman(cause));
+            const message = httpErrorToHuman(cause);
+            setLinkError(message);
+            toast.error(message);
         } finally {
-            setDeletingId(null);
+            setLinking(false);
+        }
+    };
+
+    const onUnlinkUser = async () => {
+        if (selectedUser === null || selectedUser.discord === null) return;
+
+        if (!window.confirm(`${formatUserLabel(selectedUser)} の Discord 連携（Discord ID: ${selectedUser.discord.discord_id}）を解除しますか？`)) {
+            return;
+        }
+
+        setUnlinkingUser(true);
+        setLinkError(null);
+        try {
+            await unlinkAdminUser(selectedUser.uuid);
+            const updated: AdminUserRow = { ...selectedUser, discord: null };
+            knownUsers.current.set(updated.uuid, updated);
+            setSelectedUser(updated);
+            toast.success(`${updated.username} の Discord 連携を解除しました。`);
+            await Promise.all([load(), loadUsers(userQuery)]);
+        } catch (cause) {
+            const message = httpErrorToHuman(cause);
+            setLinkError(message);
+            toast.error(message);
+        } finally {
+            setUnlinkingUser(false);
         }
     };
 
@@ -179,19 +385,26 @@ export default function AdminDiscordScreen(_props: ScreenComponentProps) {
                 id: 'actions',
                 label: '',
                 cell: (row) => (
-                    <Button
-                        color='red'
-                        isSecondary
-                        size='small'
-                        isLoading={deletingId === row.discord_id}
-                        onClick={() => void onDeleteLink(row)}
-                    >
-                        連携解除
-                    </Button>
+                    <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                        {row.user !== null && (
+                            <Button size='small' isSecondary onClick={() => onPickLinkRow(row)}>
+                                このユーザーを選択
+                            </Button>
+                        )}
+                        <Button
+                            color='red'
+                            isSecondary
+                            size='small'
+                            isLoading={deletingId === row.discord_id}
+                            onClick={() => void onDeleteLink(row)}
+                        >
+                            連携解除
+                        </Button>
+                    </div>
                 ),
             },
         ],
-        [deletingId],
+        [deletingId, onDeleteLink, onPickLinkRow],
     );
 
     return (
@@ -353,9 +566,169 @@ export default function AdminDiscordScreen(_props: ScreenComponentProps) {
                         </Card>
                     </div>
 
+                    <div style={{ marginBottom: '1rem' }}>
+                        <Card title='ユーザー連携'>
+                            <p style={{ marginTop: 0, fontSize: '0.9rem', opacity: 0.85 }}>
+                                連携したい Pterodactyl ユーザーを検索して選び、そのユーザーに紐づける Discord ユーザー ID（17〜20桁の数字）を入力します。
+                                すでに別の Discord ID が連携されているユーザーでは、確認のうえ上書きできます。
+                            </p>
+
+                            <div style={{ display: 'grid', gap: '1rem' }}>
+                                <div>
+                                    <Label htmlFor='discord-auth-user-select'>
+                                        Pterodactyl ユーザー（ユーザー名・メール・名前で検索）
+                                    </Label>
+                                    <Select
+                                        id='discord-auth-user-select'
+                                        value={selectedUser?.uuid ?? null}
+                                        options={userOptions}
+                                        placeholder='ユーザーを検索して選択…'
+                                        emptyMessage={usersLoading ? '検索中…' : '該当するユーザーが見つかりません。'}
+                                        hasError={usersError !== null}
+                                        disabled={linking || unlinkingUser}
+                                        onSearchChange={setUserQuery}
+                                        onChange={onSelectUser}
+                                    />
+                                    {usersError && (
+                                        <p style={{ margin: '0.35rem 0 0', fontSize: '0.8rem', color: 'var(--destructive, #ef4444)' }}>
+                                            {usersError}
+                                        </p>
+                                    )}
+                                    {!usersError && userTotal > userResults.length && (
+                                        <p style={{ margin: '0.35rem 0 0', fontSize: '0.8rem', opacity: 0.7 }}>
+                                            先頭 {userResults.length} 件を表示しています（全 {userTotal} 件）。名前・ユーザー名・メールアドレスで絞り込んでください。
+                                        </p>
+                                    )}
+                                </div>
+
+                                {selectedUser && (
+                                    <div
+                                        style={{
+                                            display: 'grid',
+                                            gap: '0.35rem',
+                                            padding: '0.75rem',
+                                            borderRadius: '6px',
+                                            border: '1px solid var(--border, #334155)',
+                                            background: 'var(--input, rgba(127,127,127,0.08))',
+                                        }}
+                                    >
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                            <strong>{selectedUser.username}</strong>
+                                            {selectedUser.root_admin && (
+                                                <Badge tone='warning' variant='soft'>
+                                                    管理者
+                                                </Badge>
+                                            )}
+                                            <span style={{ fontSize: '0.8rem', opacity: 0.75 }}>{selectedUser.email}</span>
+                                            {selectedUser.name !== '' && (
+                                                <span style={{ fontSize: '0.8rem', opacity: 0.75 }}>{selectedUser.name}</span>
+                                            )}
+                                        </div>
+                                        {selectedUser.discord ? (
+                                            <div
+                                                style={{
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    gap: '0.5rem',
+                                                    flexWrap: 'wrap',
+                                                    fontSize: '0.85rem',
+                                                }}
+                                            >
+                                                <Badge tone='success' variant='soft'>
+                                                    連携済み
+                                                </Badge>
+                                                <span style={{ fontWeight: 600 }}>
+                                                    {selectedUser.discord.discord_username
+                                                        ? `@${selectedUser.discord.discord_username}`
+                                                        : 'Discord アカウント'}
+                                                </span>
+                                                <span style={{ fontFamily: 'ui-monospace, monospace' }}>
+                                                    {selectedUser.discord.discord_id}
+                                                </span>
+                                                <span style={{ opacity: 0.75 }}>
+                                                    連携日時: {formatDateTime(selectedUser.discord.linked_at)}
+                                                </span>
+                                                {selectedUser.discord.updated_at &&
+                                                    selectedUser.discord.updated_at !== selectedUser.discord.linked_at && (
+                                                        <span style={{ opacity: 0.75 }}>
+                                                            更新日時: {formatDateTime(selectedUser.discord.updated_at)}
+                                                        </span>
+                                                    )}
+                                            </div>
+                                        ) : (
+                                            <div>
+                                                <Badge tone='neutral' variant='soft'>
+                                                    未連携
+                                                </Badge>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+
+                                {selectedUser && (
+                                    <>
+                                        <div>
+                                            <Label htmlFor='discord-auth-discord-id'>Discord ユーザー ID</Label>
+                                            <Input
+                                                id='discord-auth-discord-id'
+                                                type='text'
+                                                inputMode='numeric'
+                                                autoComplete='off'
+                                                spellCheck={false}
+                                                placeholder={
+                                                    selectedUser.discord
+                                                        ? `新しい Discord ID（現在: ${selectedUser.discord.discord_id}）`
+                                                        : '例: 123456789012345678'
+                                                }
+                                                value={discordIdInput}
+                                                $hasError={linkError !== null}
+                                                disabled={linking || unlinkingUser}
+                                                onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                                                    setDiscordIdInput(event.target.value);
+                                                    if (linkError !== null) setLinkError(null);
+                                                }}
+                                            />
+                                            <p style={{ margin: '0.35rem 0 0', fontSize: '0.8rem', opacity: 0.75 }}>
+                                                17〜20桁の数字（Snowflake）。
+                                                {selectedUser.discord
+                                                    ? '入力した Discord ID で現在の連携を上書きします（元の Discord アカウントではログインできなくなります）。'
+                                                    : '連携すると、その Discord アカウントですぐに Discord ログインできるようになります。'}
+                                            </p>
+                                        </div>
+
+                                        {linkError && <Alert type='danger'>{linkError}</Alert>}
+
+                                        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+                                            <Button
+                                                color='primary'
+                                                isLoading={linking}
+                                                disabled={unlinkingUser}
+                                                onClick={() => void onLinkUser()}
+                                            >
+                                                {selectedUser.discord ? '連携を更新する' : '連携する'}
+                                            </Button>
+                                            {selectedUser.discord && (
+                                                <Button
+                                                    color='red'
+                                                    isSecondary
+                                                    isLoading={unlinkingUser}
+                                                    disabled={linking}
+                                                    onClick={() => void onUnlinkUser()}
+                                                >
+                                                    連携解除
+                                                </Button>
+                                            )}
+                                        </div>
+                                    </>
+                                )}
+                            </div>
+                        </Card>
+                    </div>
+
                     <Card title={`連携済みユーザー（${overview.total_links}件）`}>
                         <p style={{ marginTop: 0, fontSize: '0.85rem', opacity: 0.8 }}>
-                            ユーザー個別の Discord ID は、管理画面の「Users」→ 対象ユーザーの編集フォーム内「Discord ID」欄からも登録・変更・解除できます。
+                            上の「ユーザー連携」からユーザーを選んで連携・更新・解除できます。管理画面の「Users」→
+                            対象ユーザーの編集フォーム内「Discord ID」欄からも登録・変更・解除できます。
                         </p>
                         <Table<AdminLinkRow>
                             rows={overview.links}

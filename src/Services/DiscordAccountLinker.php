@@ -47,6 +47,44 @@ final class DiscordAccountLinker
     }
 
     /**
+     * Link (or re-link) a Pterodactyl user to a Discord ID entered by an administrator.
+     *
+     * The Discord account has not signed in yet, so its username and avatar are cleared
+     * when the ID changes; re-submitting the same ID keeps them as they are.
+     *
+     * @throws DiscordLinkConflictException when the Discord account belongs to another user
+     */
+    public function linkSnowflake(int $userId, string $discordId): DiscordAuthLink
+    {
+        if ($this->discordIdOwnedByAnotherUser($userId, $discordId)) {
+            throw new DiscordLinkConflictException();
+        }
+
+        $existing = $this->linkForUser($userId);
+        if ($existing !== null && $existing->discord_id === $discordId) {
+            return $existing;
+        }
+
+        try {
+            return DiscordAuthLink::query()->updateOrCreate(
+                ['user_id' => $userId],
+                [
+                    'discord_id' => $discordId,
+                    'discord_username' => null,
+                    'discord_avatar' => null,
+                ],
+            );
+        } catch (QueryException $exception) {
+            // A concurrent request linked the same Discord account first (unique index).
+            if ($this->discordIdOwnedByAnotherUser($userId, $discordId)) {
+                throw new DiscordLinkConflictException();
+            }
+
+            throw $exception;
+        }
+    }
+
+    /**
      * @param  array<string, mixed>  $pending
      *
      * @throws DiscordLinkConflictException

@@ -62,4 +62,38 @@ export function formatDiscordId(value) {
     return typeof value === 'string' || typeof value === 'number' ? String(value) : '—';
 }
 
+/**
+ * Validate a Discord user ID typed in by an administrator (17-20 digit snowflake).
+ *
+ * @param {unknown} value
+ * @returns {{ valid: boolean, value: string, error: string | null }}
+ */
+export function parseDiscordIdInput(value) {
+    const text = typeof value === 'string' ? value.trim() : '';
+
+    if (text === '') {
+        return { valid: false, value: '', error: 'Discord ID を入力してください。' };
+    }
+
+    if (!SNOWFLAKE_PATTERN.test(text)) {
+        return { valid: false, value: text, error: 'Discord ID は17〜20桁の数字で入力してください。' };
+    }
+
+    return { valid: true, value: text, error: null };
+}
+
+/**
+ * Label for a Pterodactyl user in the admin user picker.
+ *
+ * @param {{ username?: unknown, email?: unknown } | null | undefined} user
+ * @returns {string}
+ */
+export function formatUserLabel(user) {
+    if (!user || typeof user.username !== 'string' || user.username === '') {
+        return '（不明なユーザー）';
+    }
+
+    return typeof user.email === 'string' && user.email !== '' ? `${user.username}（${user.email}）` : user.username;
+}
+
 export { SNOWFLAKE_PATTERN };

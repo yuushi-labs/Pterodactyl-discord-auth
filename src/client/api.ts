@@ -1,5 +1,7 @@
 import { http } from '@pterodactyl/sdk';
 
+const ADMIN_BASE = '/api/admin/extensions/discord-auth';
+
 export interface AccountStatus {
     linked: boolean;
     discord_id: string | null;
@@ -24,6 +26,7 @@ export interface AdminLinkRow {
     discord_username: string | null;
     discord_avatar: string | null;
     linked_at: string | null;
+    updated_at?: string | null;
     user: {
         id: number;
         uuid: string;
@@ -46,6 +49,33 @@ export interface AdminOverview {
     total_links: number;
 }
 
+/** A Pterodactyl user row returned by the admin user search, with their current Discord link. */
+export interface AdminUserRow {
+    id: number;
+    uuid: string;
+    username: string;
+    email: string;
+    name: string;
+    root_admin: boolean;
+    discord: {
+        discord_id: string;
+        discord_username: string | null;
+        linked_at: string | null;
+        updated_at: string | null;
+    } | null;
+}
+
+export interface AdminUsersResponse {
+    users: AdminUserRow[];
+    total: number;
+    limit: number;
+}
+
+export interface AdminLinkResult {
+    linked: boolean;
+    link: AdminLinkRow;
+}
+
 /** The panel renders the current CSRF token in <meta name="csrf-token">. */
 export function csrfHeaders(): Record<string, string> {
     if (typeof document === 'undefined') return {};
@@ -63,14 +93,41 @@ export async function unlinkMyDiscord(): Promise<void> {
 }
 
 export async function fetchAdminOverview(): Promise<AdminOverview> {
-    const response = await http.get('/api/admin/extensions/discord-auth/overview', { headers: csrfHeaders() });
+    const response = await http.get(`${ADMIN_BASE}/overview`, { headers: csrfHeaders() });
     return response.data as AdminOverview;
 }
 
 export async function saveAdminSettings(settings: AdminSettings): Promise<void> {
-    await http.patch('/api/admin/extensions/discord-auth/settings', { settings }, { headers: csrfHeaders() });
+    await http.patch(`${ADMIN_BASE}/settings`, { settings }, { headers: csrfHeaders() });
+}
+
+/** Users matching the search text (username, email, name or linked Discord ID). */
+export async function fetchAdminUsers(search: string): Promise<AdminUsersResponse> {
+    const response = await http.get(`${ADMIN_BASE}/users`, {
+        headers: csrfHeaders(),
+        params: { search: search.trim() },
+    });
+    return response.data as AdminUsersResponse;
+}
+
+/**
+ * Link a user to a Discord user ID, or replace their current link.
+ * The panel binds User by uuid, so the user's uuid is sent in the path.
+ */
+export async function linkAdminUser(userUuid: string, discordId: string): Promise<AdminLinkResult> {
+    const response = await http.put(
+        `${ADMIN_BASE}/users/${encodeURIComponent(userUuid)}/link`,
+        { discord_id: discordId },
+        { headers: csrfHeaders() },
+    );
+    return response.data as AdminLinkResult;
+}
+
+/** Remove the Discord link of the given user (by uuid). */
+export async function unlinkAdminUser(userUuid: string): Promise<void> {
+    await http.delete(`${ADMIN_BASE}/users/${encodeURIComponent(userUuid)}/link`, { headers: csrfHeaders() });
 }
 
 export async function deleteAdminLink(discordId: string): Promise<void> {
-    await http.delete(`/api/admin/extensions/discord-auth/links/${encodeURIComponent(discordId)}`, { headers: csrfHeaders() });
+    await http.delete(`${ADMIN_BASE}/links/${encodeURIComponent(discordId)}`, { headers: csrfHeaders() });
 }
